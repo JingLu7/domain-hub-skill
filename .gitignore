@@ -1,0 +1,21 @@
+# 环境变量与密钥
+.env
+.env.*
+*.pem
+*.key
+
+# 运行数据与输出
+data/
+out/
+*.log
+*.sqlite
+*.sqlite3
+
+# Python 缓存与构建输出
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
