@@ -84,6 +84,8 @@ target_snapshot.sources_sha256 为 64 位十六进制、vocabulary 三键齐备�
 | first_sample | 试采必需 | {url, title} 首样证据 |
 | body_status | 试采必需 | full / excerpt / metadata_only |
 | verified / enabled | 是 | 显式 true；否则拒绝 |
+| selected | 试采必需 | 显式 true 才进入产物；显式 false 明确排除（rejected）；缺失或非布尔假值（"true"/0/1 等）-> 待验。门控先于分组/合并/契约放行，不可被绕过 |
+| freshness | 试采必需 | {published_at, reference_at, basis}：最新条目时间（发布方时间戳）+ 参考时点 + 判定依据；published_at/reference_at 须带时区 ISO8601；任一缺失/非法 -> 待验，见下节 |
 | target_contract | 试采必需 | 目标入口契约已核标志+依据，见下节；缺证/未核/不支持 -> 只预览 |
 | tier + tier_evidence | 试采必需 | tier 必须在快照枚举内；依据写发布主体/原文性质；缺失 -> 待验 |
 | tags | 可选 | 只认快照词表；词表外 -> 待验（不静默丢） |
@@ -118,14 +120,33 @@ target_snapshot.sources_sha256 为 64 位十六进制、vocabulary 三键齐备�
   **入口形状**判断，不硬绑单个 commit；形状变化即新契约 id。
 - 缺证、未核、版本不符、契约不受支持 -> 该条目 `preview_only`，只预览。
 
+## 4a. 时效性（freshness）与 selected 门控
+
+- **selected 三态**：显式 `true` 才进入产物；显式 `false` 明确排除
+  （rejected）；缺失或非布尔假值（字符串 "true"、0/1 等）-> 待验。
+  门控位于分组/合并/契约放行之前，等价合并不会绕过。
+- **freshness 三件**（依用户约定，逐条给出）：
+  - `published_at`：该源**最新一条内容**的发布时间（发布方时间戳）。
+    **不得拿抓取/实测时间（observed_at）冒充发布时间**——抓取时间只
+    证明"何时采到"，不证明内容多新。
+  - `reference_at`：本次判定的参考时点（如核实当日），带时区 ISO8601。
+  - `basis`：判定依据文本——最新条目相对参考时点的新旧、该源正常更新
+    节奏、据此判新鲜还是过期。**过期或缺必需证据 -> 由核实方在 basis
+    写明并置待验**，脚本不替核实方下结论。
+- 脚本只校验形式（三件齐备、两个时间带时区 ISO8601），**不内置统一
+  天数阈值**——不同源时效语义不同（日更媒体 vs 年更存档），新鲜/过期
+  判定归核实方按用户约定执行。
+
 ## 5. 程序校验界限（文档明确声明）
 
 脚本只做**形式校验**，不做真伪判断：
 
 - URL 形态（协议/空白/凭据/敏感参数）、JSON 结构、枚举归属、ID 形态、
-  ISO8601 带时区格式、interval 整数范围、tags 词表归属、哈希格式。
+  ISO8601 带时区格式、interval 整数范围、tags 词表归属、哈希格式、
+  selected 布尔三态、freshness 三件形式。
 - **不校验**：时间是否为真实观测时刻、first_sample 是否真实抓取、
-  tier_evidence 语义是否成立、digest 是否对应真实文件、源是否真的可订阅。
+  tier_evidence 语义是否成立、digest 是否对应真实文件、源是否真的可订阅、
+  freshness 的新鲜/过期结论是否成立（basis 真伪归核实方）。
   这些由核实方（Agent 或人工）对"已核实"三个字负责；程序只保证缺证
   必待验、越权必隔离、审计不泄露。
 - 审计只含摘要哈希与枚举原因；原始 URL、凭据、访问令牌一律不入审计

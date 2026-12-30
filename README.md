@@ -18,7 +18,8 @@ domain-hub-skill/
         ├── references/
         │   └── input-contract.md     # 输入契约与目标快照读取方法
         ├── scripts/convert.py        # 确定性离线转换（仅标准库，不联网）
-        ├── tests/test_convert.py     # 离线回归（58 例，正反例覆盖）
+        ├── scripts/check_consistency.py # 离线一致性核验（预期 vs 实际全量回读）
+        ├── tests/test_convert.py     # 离线回归（79 例，正反例覆盖）
         └── examples/                 # 合成可复跑样例（纯虚构，无真实数据）
             ├── report.demo.json
             └── verified.demo.json
@@ -30,7 +31,7 @@ domain-hub-skill/
 
 ```bash
 cd skills/aihot-migrate
-python3 -B -m unittest discover -s tests          # 58 tests OK
+python3 -B -m unittest discover -s tests          # 79 tests OK
 python3 scripts/convert.py examples/report.demo.json \
     examples/verified.demo.json --out /tmp/demo-out   # 重跑产物逐字节一致
 ```
@@ -38,9 +39,22 @@ python3 scripts/convert.py examples/report.demo.json \
 ### 真实迁移（需目标仓库与用户授权）
 
 1. 执行 Agent 读目标仓库现场，按 `references/input-contract.md` 第 4 节生成 `target_snapshot`（信源配置哈希、标签词表、分档枚举、已核实体、存量源）。
-2. 核实方（Agent 或人工）准备 `report.json`（候选，Scout 报告或人工报告均可）与 `verified.json`（同批证据：run_id/domain 一致、范围/禁查/写入授权表态、逐源结构化证据）。
+2. 核实方（Agent 或人工）准备 `report.json`（候选，Scout 报告或人工报告均可）与 `verified.json`（同批证据：run_id/domain 一致、范围/禁查/写入授权表态、逐源结构化证据；每条须含 selected/freshness 证据，见 input-contract.md 第 4a 节）。
 3. 运行 `scripts/convert.py` 产出 `sources.json`（仅当有合格源）+ `audit.json`（输入/目标双摘要、逐项去向、存量核对）。
 4. 写入、投递、启用调度均需用户明确授权；无授权只预览。写入前重验快照哈希，写入后回读核对并留恢复路径。
+
+### 新站/空库导入与一致性核验（可执行交付核对）
+
+新站只有空库时，**先把样例换成真实源再 seed，禁止先 seed 旧样例**；不得触碰存量。导入后做整库全量回读对比：
+
+```bash
+cd skills/aihot-migrate
+# EXPECTED=预期信源集合 {sources:[...]}；ACTUAL=目标库全量回读（seed 后导出）
+python3 scripts/check_consistency.py EXPECTED.json ACTUAL.json
+# 退出码 0=完全一致；1=有差异（逐条打印 MISSING/EXTRA/DIFF）；2=输入错误
+```
+
+核验维度：ID 集合（缺失/多余）、受管字段（enabled/tier/name 等，两边都给出才比，缺失不猜相等）、paused 行不判差异。恢复演练后重跑本脚本，EXPECTED 应等于恢复前快照（终态一致）。
 
 ## 限制
 

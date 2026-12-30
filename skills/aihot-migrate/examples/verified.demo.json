@@ -54,6 +54,11 @@
       "feedUrl": "https://feeds.example.org/papers.rss",
       "runtime": "离线夹具",
       "observed_at": "2026-01-01T00:00:00Z",
+      "freshness": {
+        "published_at": "2025-12-30T09:00:00Z",
+        "reference_at": "2026-01-01T00:00:00Z",
+        "basis": "合成示例：最新条目距参考时点 2 天，日更论文聚合，判定新鲜"
+      },
       "first_sample": {
         "url": "https://feeds.example.org/papers.rss#1",
         "title": "合成样本文档"
@@ -89,6 +94,11 @@
       "feedUrl": null,
       "runtime": "离线夹具",
       "observed_at": "2026-01-01T00:00:00Z",
+      "freshness": {
+        "published_at": "2025-12-20T08:00:00Z",
+        "reference_at": "2026-01-01T00:00:00Z",
+        "basis": "合成示例：公众号周更，最新条目距参考时点 12 天，属正常更新节奏"
+      },
       "first_sample": null,
       "body_status": null,
       "verified": true,

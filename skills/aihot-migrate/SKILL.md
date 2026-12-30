@@ -25,6 +25,7 @@ description: 领域站点信息源迁移与开发。当用户要求迁移、搭�
 
 - seed/导入脚本：输入解构形状、冲突语义（如 ON CONFLICT DO NOTHING）、字段白名单与默认值。
 - 读取器/收集器：kind 支持列表与 config 键白名单；不在白名单的键静默失效或报错，先核对再用。
+- 频道命名与归类：以**实际 feed 的标题与内容**为准，不以站点名/托管方名义推断；混合社区即使官方托管，其频道也不因官方托管就当一手（见 tier 规则）。
 - 运行时配置：topics、taxonomy/词表、selection/阈值、prompts、站点配置与展示、日报模块的**实际路径**；检查旧领域残留与标签悬空；语义规则不可只靠关键词替换；阈值不照搬旧行业，换域后需按目标文档重新校准。
 - 实体与引用：owner_entity_id 等引用必须指向目标已核实体表；引用不存在即待验。
 - 备份快照：动手前记录目标信源配置的字节哈希（写入 audit）；执行前重算比对，漂移即停；执行后回读实际字节核对 audit 摘要（config_sha256），并验证恢复路径（备份在哪、如何回退，回退只作用于本次获准改动）。
@@ -45,6 +46,8 @@ python3 scripts/convert.py "$REPORT" "$VERIFIED" --out "$NEW_DIR"
 - 词表零内置：标签、分档枚举、实体只认 target_snapshot.vocabulary（由执行 Agent 从目标现场读取）；词表外标签、未核实体 -> 待验，不静默丢、不编造。
 - tier：只认核实方显式给定且位于快照枚举内的值，附 tier_evidence（发布主体/原文证据，按用户偏好与目标分档语义）；绝不从 priority/track_type/平台官方与否推断，绝不抬档；混合社区/聚合平台不因含官方内容就当一手。
 - 试采门槛：选中（selected）且六项证据齐备（结构化身份、可读地址、读取环境、时间、首样、正文状态）的已核实 RSS 才可进入产物；缺任一项 -> pending_verification。observed_at 必须为带时区的 ISO8601（标准库校验），空白/畸形/无时区 -> 待验。
+- selected 三态门控（先于合并/契约/证据放行，不可被等价合并绕过）：显式 true 才进入；显式 false 明确排除（rejected）；缺失或非布尔假值（字符串 "true"、0/1 等）一律待验。
+- 时效性：每条核实源附 freshness 对象——最新条目时间 published_at（发布方时间戳，不得拿抓取/实测时间 observed_at 冒充）+ 参考时点 reference_at + 判定依据 basis。任一缺失或时间非带时区 ISO8601 -> 待验；过期/缺必需证据由核实方按用户约定判定并写明依据，脚本不内置统一天数阈值、只校验形式。
 - 目标入口契约：每条 verified 源须带 target_contract（contract_id + verified:true + evidence{target_version, reader_paths[], digest_sha256}）；契约 id 在支持白名单内且依据齐备、版本相符才放行；缺证/未核/版本不符/不支持 -> preview_only。支持与否按入口形状判断（解构 {sources}、只增不改、幂等），不硬绑 commit（references 第 4 节）。
 - 公众号缺调度（interval_minutes 整数 1–1440）不启用；中转（relay）候选不启用；凭证 URL 一律拒绝且审计不回显。
 - interval_minutes 可选，仅整数 1–1440，非法 -> 待验；owner_entity_id 必须引用快照已核实体，否则省略并待验。
@@ -61,6 +64,14 @@ python3 scripts/convert.py "$REPORT" "$VERIFIED" --out "$NEW_DIR"
 - `sources.json` 为对象 `{sources:[...]}`（对齐目标 seed 脚本解构与幂等语义）：仅 rss、config 只含 feedUrl、两个正文授权字段显式 false、tier 为核实方显式值、id 由身份+入口稳定派生（重跑确定）。
 - 零合格源不产 sources.json（不生成可导入空包），可继续其他建站准备工作；缺必需方向记录为缺口继续，不空导。
 - `audit.json` 含输入摘要（report/verified SHA-256）、目标快照摘要、config_sha256（须等于实际 sources.json 字节，有变动即停）、分组与存量核对、逐项去向；异常与审计均不回显原始 URL 与凭据。重跑产物逐字节一致。
+
+### 交付核对（新站/空库导入，可执行）
+
+- 新站仅空库：**先换样例再 seed**，禁止先 seed 旧样例；不碰存量。
+- seed 后做**整库全量回读对比**：`python3 scripts/check_consistency.py EXPECTED.json ACTUAL.json`，核对预期 ID 集合、enabled/tier 等受管字段；恢复演练后重跑，终态须与恢复前快照一致（退出码 0=一致，1=有差异，2=输入错误）。
+- 改前**先备份**：记录改前文件哈希与原件位置；回退路径必须实际存在并演练过（回退只作用于本次获准改动）；交付前与基线对照，逐项列明已应用/已采集/未验。
+- 区分**应用采集与 GET、运行与未验**：回读对比只证明库内状态一致，不证明采集链路在跑；未实测的链路记为待验，不得以"配置已写入"冒充"已运行"。
+- **禁显不能靠提示词宣称**：正文授权字段（site_fulltext/syndicate_fulltext）显式 false 且回读确认；仅在 prompt/文档里写"不要展示"不构成禁显。
 
 ## 4. 目标文件调整
 

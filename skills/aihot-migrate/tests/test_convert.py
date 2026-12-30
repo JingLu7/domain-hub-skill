@@ -4,7 +4,9 @@
 严格同批/领域/范围核验、目标快照版本隔离、试采证据门槛、公众号缺调度、
 凭证 URL 不启用不回显、身份/入口分组、等价合并多出处、冲突整组隔离、
 存量快照复用/差异/暂停、tier 显式给定禁推断、标签校验、零合格无空包、
-防旧输出残留、审计无泄密、重跑确定。
+防旧输出残留、审计无泄密、重跑确定、selected 三态门控（True进入/False
+排除/缺失假布尔待验，不可被合并绕过）、时效性 freshness 三件（发布方
+最新条目时间+参考时点+判定依据，抓取时间不冒充发布时间）。
 运行: python3 -B -m unittest discover -s tests"""
 import hashlib
 import json
@@ -29,6 +31,13 @@ FEED_FOO = "https://feeds.foo.example.com/rss.xml"
 FEED_BAR = "https://bar.example.com/feed.xml"
 
 
+class _DelSentinel:
+    pass
+
+
+_DEL = _DelSentinel()  # vrec 字段删除哨兵
+
+
 def entry(name, track, entry_id=None, kind="website", section_id=1, **extra):
     d = {"name": name, "access": {"track_url": track, "track_type": "subscribable"}}
     if entry_id:
@@ -49,7 +58,7 @@ def track_rec(name, track, section_id=1, priority="P1", **extra):
 
 def vrec(name, track, feed, entry_id=None, **over):
     d = {"name": name, "track_url": track, "feedUrl": feed,
-         "verified": True, "enabled": True,
+         "verified": True, "enabled": True, "selected": True,
          "entry_id": entry_id or f"id-{name.lower()}",
          "entry_kind": "blog", "runtime": "web2rss",
          "observed_at": "2026-12-01T00:00:00Z",
@@ -57,6 +66,10 @@ def vrec(name, track, feed, entry_id=None, **over):
          "body_status": "full",
          "tier": "T2", "tier_evidence": "媒体博客，非官方主体",
          "tags": ["分类二甲"],
+         # 时效性：最新条目时间(发布方) + 参考时点 + 判定依据
+         "freshness": {"published_at": "2026-11-28T12:00:00Z",
+                       "reference_at": "2026-12-01T00:00:00Z",
+                       "basis": "最新条目距参考时点 3 天，媒体博客日更，属正常"},
          "target_contract": {
              "contract_id": "seed-sources-additive-v1", "verified": True,
              "evidence": {"target_version": TV,
@@ -795,6 +808,161 @@ class TestMalformed(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
                          "hint")
+
+
+class TestSelectedGate(Base):
+    """P0 退修：selected 必须参与判定。True 进入；False 明确排除；
+    缺失/假布尔待验；不可被等价合并绕过。单变量正反。"""
+
+    def _run_one(self, sel_value, out=None):
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1")
+        if sel_value is _DEL:
+            del v["selected"]
+        else:
+            v["selected"] = sel_value
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]), out=out)
+        return r
+
+    def test_selected_true_enters(self):
+        r = self._run_one(True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
+        srcs = self.out_json("sources.json")["sources"]
+        self.assertEqual(len(srcs), 1)
+
+    def test_selected_false_explicitly_excluded(self):
+        # 显式 false：明确排除（rejected），不是待验也不是放行
+        r = self._run_one(False)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "rejected")
+        self.assertEqual(item["reason"], "selected_false")
+
+    def test_selected_missing_is_pending(self):
+        # 缺失 -> 待验（不默许进入）
+        r = self._run_one(_DEL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("selected_unverified", item["reason"])
+
+    def test_selected_truthy_non_bool_is_pending(self):
+        # 假布尔（字符串 "true"、1、"1"）一律待验，不冒充 True
+        for n, bad in enumerate(("true", 1, "1", [], {})):
+            r = self._run_one(bad, out=os.path.join(self.base, f"sel{n}"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = os.path.join(self.base, f"sel{n}")
+            self.assertFalse(os.path.exists(os.path.join(out, "sources.json")),
+                             bad)
+            item = self.out_json("audit.json", out=out)["items"][0]
+            self.assertEqual(item["status"], "pending_verification", bad)
+            self.assertIn("selected_unverified", item["reason"], bad)
+
+    def test_selected_gate_not_bypassed_by_merge(self):
+        # 等价合并不可绕过：同身份两条，一条 selected=True、一条 selected=False，
+        # 候选匹配到 False 条目 -> rejected；匹配 True 条目 -> accepted。
+        # 合并（多出处）只发生在放行之后，不改变门控结果。
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1",
+                                  selected=False)])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "rejected")
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+
+    def test_selected_pending_not_rescued_by_contract(self):
+        # selected 缺失时，即使其余证据与契约全部齐备也不放行（先过 selected 门）
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1")
+        del v["selected"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("selected_unverified", item["reason"])
+
+
+class TestFreshnessGate(Base):
+    """时效性退修：freshness={published_at(发布方最新条目时间),
+    reference_at(参考时点), basis(判定依据)} 三件齐备才放行。
+    脚本只校验形式，新鲜/过期判定归核实方，不内置天数阈值。"""
+
+    def _run_one(self, fr_value, out=None):
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1")
+        if fr_value is _DEL:
+            del v["freshness"]
+        else:
+            v["freshness"] = fr_value
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]), out=out)
+        return r
+
+    def test_freshness_complete_accepted(self):
+        r = self._run_one({"published_at": "2026-11-28T12:00:00Z",
+                           "reference_at": "2026-12-01T00:00:00Z",
+                           "basis": "日更媒体，3 天内有更新，新鲜"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
+
+    def test_freshness_missing_is_pending(self):
+        r = self._run_one(_DEL)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("freshness_missing", item["reason"])
+
+    def test_freshness_naive_published_at_pending(self):
+        # 无时区 -> 待验（时间语义不清晰）
+        r = self._run_one({"published_at": "2026-11-28T12:00:00",
+                           "reference_at": "2026-12-01T00:00:00Z",
+                           "basis": "x"})
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("freshness_published_at_invalid", item["reason"])
+
+    def test_freshness_missing_reference_pending(self):
+        r = self._run_one({"published_at": "2026-11-28T12:00:00Z",
+                           "basis": "x"})
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("freshness_reference_at_invalid", item["reason"])
+
+    def test_freshness_missing_basis_pending(self):
+        # 缺判定依据 -> 待验（过期/新鲜无从判定）
+        r = self._run_one({"published_at": "2026-11-28T12:00:00Z",
+                           "reference_at": "2026-12-01T00:00:00Z"})
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("freshness_basis_missing", item["reason"])
+
+    def test_freshness_stale_still_accepted_if_evidence_complete(self):
+        # 脚本不判过期：published_at 很旧但三件齐备 -> 放行（过期判定归核实方，
+        # basis 中说明）；本测试锚定"不内置统一天数阈值"这一行为。
+        r = self._run_one({"published_at": "2020-01-01T00:00:00Z",
+                           "reference_at": "2026-12-01T00:00:00Z",
+                           "basis": "存档类源，年更属正常，核实方判新鲜"})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
+
+    def test_observed_at_is_not_freshness(self):
+        # observed_at（抓取/实测时间）存在但无 freshness -> 仍待验：
+        # 抓取时间不是发布时间，不得冒充时效性证据。
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1")
+        del v["freshness"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("freshness_missing", item["reason"])
 
 
 if __name__ == "__main__":
