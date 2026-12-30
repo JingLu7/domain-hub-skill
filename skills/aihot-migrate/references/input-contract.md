@@ -80,10 +80,11 @@ target_snapshot.sources_sha256 为 64 位十六进制、vocabulary 三键齐备�
 | track_url / feedUrl | 是 | http(s)、无凭据、无敏感查询参数；凭证 URL 一律拒绝且不回显 |
 | entry_id / entry_kind | 试采必需 | 结构化身份；缺失 -> 待验 |
 | runtime | 试采必需 | 读取环境说明（何工具/何环境实测） |
-| observed_at | 试采必需 | 实测时间 |
+| observed_at | 试采必需 | 实测时间，ISO8601 且必须带时区（如 `2026-12-01T08:00:00+08:00` 或 `...Z`）；空白/畸形/无时区 -> 待验 |
 | first_sample | 试采必需 | {url, title} 首样证据 |
 | body_status | 试采必需 | full / excerpt / metadata_only |
 | verified / enabled | 是 | 显式 true；否则拒绝 |
+| target_contract | 试采必需 | 目标入口契约已核标志+依据，见下节；缺证/未核/不支持 -> 只预览 |
 | tier + tier_evidence | 试采必需 | tier 必须在快照枚举内；依据写发布主体/原文性质；缺失 -> 待验 |
 | tags | 可选 | 只认快照词表；词表外 -> 待验（不静默丢） |
 | interval_minutes | 可选 | 仅整数 1–1440；非法 -> 待验 |
@@ -92,14 +93,56 @@ target_snapshot.sources_sha256 为 64 位十六进制、vocabulary 三键齐备�
 | relay | — | 有值即不启用（未核中转） |
 | source_snapshot | 可选 | 与 target_version 不符 -> 只预览 |
 
-## 4. 如何从目标仓库读取快照（现场执行，不抄旧值）
+## 4. 目标入口契约（target_contract）
+
+版本放行不靠"同一个任意字符串相等"。每条 verified 源须带：
+
+```json
+"target_contract": {
+  "contract_id": "seed-sources-additive-v1",
+  "verified": true,
+  "evidence": {
+    "target_version": "与 verified.target_version 一致",
+    "reader_paths": ["scripts/seed.ts"],
+    "digest_sha256": "<实核读取入口的 64 位 sha256>"
+  }
+}
+```
+
+- `verified` 必须是布尔 true（字符串 "true" 不冒充）。
+- `evidence` 三件齐备：目标版本、读取器路径（执行 Agent 现场核过的
+  seed/导入入口文件）、实核摘要（对该入口文件计算的 sha256）。
+- `contract_id` 在脚本支持白名单内才放行；当前支持
+  `seed-sources-additive-v1`：入口解构 `{sources:[...]}`、逐条插入、
+  `ON CONFLICT(id) DO NOTHING` 只增不改、可选字段带默认值。支持与否按
+  **入口形状**判断，不硬绑单个 commit；形状变化即新契约 id。
+- 缺证、未核、版本不符、契约不受支持 -> 该条目 `preview_only`，只预览。
+
+## 5. 程序校验界限（文档明确声明）
+
+脚本只做**形式校验**，不做真伪判断：
+
+- URL 形态（协议/空白/凭据/敏感参数）、JSON 结构、枚举归属、ID 形态、
+  ISO8601 带时区格式、interval 整数范围、tags 词表归属、哈希格式。
+- **不校验**：时间是否为真实观测时刻、first_sample 是否真实抓取、
+  tier_evidence 语义是否成立、digest 是否对应真实文件、源是否真的可订阅。
+  这些由核实方（Agent 或人工）对"已核实"三个字负责；程序只保证缺证
+  必待验、越权必隔离、审计不泄露。
+- 审计只含摘要哈希与枚举原因；原始 URL、凭据、访问令牌一律不入审计
+  （含凭据/敏感参数的 URL 在上游即被拒绝）。
+
+## 6. 如何从目标仓库读取快照（现场执行，不抄旧值）
 
 在目标仓库根目录执行（只读）：
 
 1. **信源配置哈希与存量**：找到目标 seed 脚本读取的信源 JSON（例如
    `industry/sources.json` 之类，以目标 seed 脚本实际路径为准），计算
-   `sha256sum` 得 sources_sha256；解析其中每个源为 existing_sources[]
-   （id/name/feedUrl/tier/paused 按目标管理接口实际字段名核对）。
+   `sha256sum` 得 sources_sha256；解析其中每个源为 existing_sources[]。
+   受管字段须**全量**给出（id/name/kind/config/tags/interval_minutes/
+   owner_entity_id/participation_mode/tier/enabled/site_fulltext/
+   syndicate_fulltext，另加 paused 标志），字段名按目标管理接口实际
+   核对；**快照中缺失的字段不要补默认值**——脚本对缺失字段判
+   conflict_manual（需人工），不猜相等。
 2. **标签词表**：读目标标签词表现场（例如 taxonomy/词表模块与源配置中
    实际使用的标签），汇总为 vocabulary.tags。**脚本不内置词表**；读不到
    就置空数组以外的合法输入并让相关条目待验，绝不编造。
@@ -110,10 +153,15 @@ target_snapshot.sources_sha256 为 64 位十六进制、vocabulary 三键齐备�
 5. **重验漂移**：写入前重新计算 sources_sha256 与第一次比对；不一致即
    停，重新取快照。执行后回读实际文件字节，核对 audit.config_sha256。
 
-## 5. 产物与后续
+## 7. 产物与后续
 
 - `sources.json`：对象 `{sources:[...]}`，仅 accepted；id 由身份+入口稳定
   派生（目标侧 ON CONFLICT(id) DO NOTHING 语义，重跑幂等）。
-- `audit.json`：输入摘要、目标快照摘要、逐项去向、分组与存量核对。
+- 存量核对覆盖全部受管字段语义：全一致 -> reuse（同 id 幂等重发允许）；
+  有差异 -> diff（绝不覆盖，且同 id 条目从产物剔除）；旧值缺失 ->
+  conflict_manual（需人工，同 id 剔除）；paused 优先 paused_keep（绝不
+  重新启用）。本脚本不执行任何管理更改（覆盖/删除/重启用/改调度）。
+- `audit.json`：输入摘要、目标快照摘要、逐项去向、分组与存量核对
+  （diff/conflict 附具体字段名）。
 - 零合格源不产 sources.json（不空导）；输出目录已存在即拒绝（防残留）。
 - 写入目标、投递、启用调度等动作全部需要用户明确授权；无授权只预览。

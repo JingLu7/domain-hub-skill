@@ -44,14 +44,16 @@ python3 scripts/convert.py "$REPORT" "$VERIFIED" --out "$NEW_DIR"
 - verified 严格同批：run_id/domain 与 report 完全一致；scope_checked、investigation_allowed、write_authorized 均须 true；target_snapshot（sources_sha256 + vocabulary + 可选 existing_sources[]）必需。条目 source_snapshot 与目标版本不符 -> 只预览。
 - 词表零内置：标签、分档枚举、实体只认 target_snapshot.vocabulary（由执行 Agent 从目标现场读取）；词表外标签、未核实体 -> 待验，不静默丢、不编造。
 - tier：只认核实方显式给定且位于快照枚举内的值，附 tier_evidence（发布主体/原文证据，按用户偏好与目标分档语义）；绝不从 priority/track_type/平台官方与否推断，绝不抬档；混合社区/聚合平台不因含官方内容就当一手。
-- 试采门槛：选中（selected）且六项证据齐备（结构化身份、可读地址、读取环境、时间、首样、正文状态）的已核实 RSS 才可进入产物；缺任一项 -> pending_verification。
+- 试采门槛：选中（selected）且六项证据齐备（结构化身份、可读地址、读取环境、时间、首样、正文状态）的已核实 RSS 才可进入产物；缺任一项 -> pending_verification。observed_at 必须为带时区的 ISO8601（标准库校验），空白/畸形/无时区 -> 待验。
+- 目标入口契约：每条 verified 源须带 target_contract（contract_id + verified:true + evidence{target_version, reader_paths[], digest_sha256}）；契约 id 在支持白名单内且依据齐备、版本相符才放行；缺证/未核/版本不符/不支持 -> preview_only。支持与否按入口形状判断（解构 {sources}、只增不改、幂等），不硬绑 commit（references 第 4 节）。
 - 公众号缺调度（interval_minutes 整数 1–1440）不启用；中转（relay）候选不启用；凭证 URL 一律拒绝且审计不回显。
 - interval_minutes 可选，仅整数 1–1440，非法 -> 待验；owner_entity_id 必须引用快照已核实体，否则省略并待验。
+- 程序校验界限（references 第 5 节）：脚本只做形式校验（格式/枚举/范围/哈希形态），不判断证据真伪；"已核实"由核实方负责；审计只含摘要哈希与枚举原因，不含原始 URL/凭据/访问令牌。
 
 ### 分组与存量
 
 - 先按身份（entry_id）再按入口（track/feed URL）分组：同 ID 异 URL、同 ID 证据矛盾、异 ID 同入口事实不一致 -> 整组隔离；一致 -> 等价合并，审计留多出处 provenance。
-- 存量 existing_sources[] 区分：reuse（同 id 同内容复用）/ diff（差异，绝不覆盖删除）/ paused_keep（已暂停，绝不重新启用）/ untouched（不在本批）。seed 类导入只增不改。
+- 存量 existing_sources[] 核对**全部受管字段**语义（name/kind/config/tags/interval/owner/participation_mode/tier/enabled/两全文授权）：全一致 -> reuse（同 id 幂等重发允许）；有差异 -> diff（绝不覆盖，同 id 条目从产物剔除）；旧值缺失 -> conflict_manual（需人工，附字段名，不猜相等）；paused 优先 paused_keep（绝不重新启用）；不在本批 -> untouched。seed 类导入只增不改，本脚本不执行任何管理更改。
 - 逐项隔离坏数据：单条坏 URL/坏结构不拖垮整批；全局结构错误友好非零退出。
 
 ### 产物

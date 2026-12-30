@@ -56,7 +56,12 @@ def vrec(name, track, feed, entry_id=None, **over):
          "first_sample": {"url": feed, "title": "样本一"},
          "body_status": "full",
          "tier": "T2", "tier_evidence": "媒体博客，非官方主体",
-         "tags": ["分类二甲"]}
+         "tags": ["分类二甲"],
+         "target_contract": {
+             "contract_id": "seed-sources-additive-v1", "verified": True,
+             "evidence": {"target_version": TV,
+                          "reader_paths": ["scripts/seed.ts"],
+                          "digest_sha256": "b" * 64}}}
     d.update(over)
     return d
 
@@ -516,11 +521,33 @@ class TestGrouping(Base):
                                 "vocabulary": VOCAB,
                                 "existing_sources": [
                                     {"id": "src-legacy", "name": "Foo",
-                                     "feedUrl": FEED_FOO, "tier": "T2"},
+                                     "kind": "rss",
+                                     "config": {"feedUrl": FEED_FOO},
+                                     "tags": ["分类二甲"],
+                                     "interval_minutes": None,
+                                     "owner_entity_id": None,
+                                     "participation_mode": "editorial",
+                                     "tier": "T2", "enabled": True,
+                                     "site_fulltext": False,
+                                     "syndicate_fulltext": False},
                                     {"id": "src-old", "name": "旧名不同",
-                                     "feedUrl": FEED_FOO, "tier": "T1"},
+                                     "kind": "rss",
+                                     "config": {"feedUrl": FEED_FOO},
+                                     "tags": [], "interval_minutes": None,
+                                     "owner_entity_id": None,
+                                     "participation_mode": "editorial",
+                                     "tier": "T1", "enabled": True,
+                                     "site_fulltext": False,
+                                     "syndicate_fulltext": False},
                                     {"id": "src-paused", "name": "Foo",
-                                     "feedUrl": FEED_FOO, "tier": "T2",
+                                     "kind": "rss",
+                                     "config": {"feedUrl": FEED_FOO},
+                                     "tags": [], "interval_minutes": None,
+                                     "owner_entity_id": None,
+                                     "participation_mode": "editorial",
+                                     "tier": "T2", "enabled": True,
+                                     "site_fulltext": False,
+                                     "syndicate_fulltext": False,
                                      "paused": True},
                                     {"id": "src-away", "name": "不在本批",
                                      "feedUrl": "https://away.example.com/f.xml",
@@ -530,7 +557,8 @@ class TestGrouping(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = {row["existing_id"]: row for row in
                 self.out_json("audit.json")["existing"]}
-        self.assertEqual(rows["src-legacy"]["action"], "reuse")
+        self.assertEqual(rows["src-legacy"]["action"], "reuse",
+                         str(rows["src-legacy"]))
         self.assertEqual(rows["src-old"]["action"], "diff")
         self.assertEqual(rows["src-old"]["reason"],
                          "content_differs_never_overwrite")
@@ -553,6 +581,199 @@ class TestGrouping(Base):
         self.assertEqual(r.returncode, 0, r.stderr)
         rows = self.out_json("audit.json")["existing"]
         self.assertEqual(rows[0]["action"], "paused_keep")
+
+
+class TestT4Rework(Base):
+    """T4 退修：存量全字段核对 / ISO8601 时间 / 目标入口契约。单变量正反。"""
+
+    def snap(self, **over):
+        d = {"sources_sha256": SNAP_SHA, "vocabulary": VOCAB}
+        d.update(over)
+        return d
+
+    # ---- 1) 存量复用：全受管字段语义 ----
+    def prod_id(self, entry_id="id-foo", feed=FEED_FOO):
+        return "src-" + hashlib.sha256(
+            f"{entry_id}|{feed}".encode("utf-8")).hexdigest()[:12]
+
+    def base_existing(self, **over):
+        row = {"id": self.prod_id(), "name": "Foo", "kind": "rss",
+               "config": {"feedUrl": FEED_FOO}, "tags": ["分类二甲"],
+               "interval_minutes": 60, "owner_entity_id": None,
+               "participation_mode": "editorial", "tier": "T2",
+               "enabled": True, "site_fulltext": False,
+               "syndicate_fulltext": False}
+        row.update(over)
+        return row
+
+    def run_with_existing(self, row, vextra=None):
+        rep = make_report([track_rec("Foo", URL_FOO)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)],
+                            target_snapshot=self.snap(
+                                existing_sources=[row]))
+        if vextra:
+            vextra(ver)
+        return self.run_cli(rep, ver)
+
+    def test_existing_all_fields_equal_is_reuse(self):
+        r = self.run_with_existing(self.base_existing())
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "reuse")
+
+    def test_existing_interval_batch_silent_is_not_diff(self):
+        # 只增不改：批内未表态 interval，存量有值 -> 不构成差异（沿用存量）
+        r = self.run_with_existing(self.base_existing(interval_minutes=999))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "reuse")
+
+    def test_existing_interval_both_given_and_differ_is_diff(self):
+        # 双方都给出且不同 -> diff（绝不覆盖）
+        def vextra(ver):
+            ver["sources"][0]["interval_minutes"] = 30
+        r = self.run_with_existing(self.base_existing(interval_minutes=999),
+                                   vextra)
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "diff")
+        self.assertEqual(row["fields"], ["interval_minutes"])
+
+    def test_existing_tags_diff_is_not_reuse(self):
+        r = self.run_with_existing(self.base_existing(tags=[]))
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "diff")
+
+    def test_existing_enabled_diff_is_not_reuse(self):
+        r = self.run_with_existing(self.base_existing(enabled=False))
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "diff")
+        self.assertEqual(row["fields"], ["enabled"])
+
+    def test_existing_fulltext_diff_is_not_reuse(self):
+        r = self.run_with_existing(
+            self.base_existing(site_fulltext=True))
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "diff")
+        self.assertEqual(row["fields"], ["site_fulltext"])
+
+    def test_existing_missing_field_is_conflict_not_guess(self):
+        row_in = self.base_existing()
+        del row_in["interval_minutes"]  # 旧值缺失：不猜相等
+        r = self.run_with_existing(row_in)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "conflict_manual")
+        self.assertEqual(row["fields"], ["interval_minutes"])
+
+    def test_paused_wins_over_everything(self):
+        row_in = self.base_existing(paused=True, tier="T1")
+        r = self.run_with_existing(row_in)
+        row = self.out_json("audit.json")["existing"][0]
+        self.assertEqual(row["action"], "paused_keep")
+
+    def test_no_managed_change_ever_emitted(self):
+        # 存量差异一律只出审计 diff/conflict，绝不产"更新存量"的指令：
+        # 产物只可能是新增对象；同 id 出现当且仅当内容与存量完全一致。
+        r = self.run_with_existing(self.base_existing(tier="T1"))
+        aud = self.out_json("audit.json")
+        self.assertEqual(aud["existing"][0]["action"], "diff")
+        self.assertEqual(aud["existing"][0]["fields"], ["tier"])
+        # diff 存量被剔除；本批仅此一条 -> 零合格不产包（更不可能重发）
+        self.assertFalse(os.path.exists(os.path.join(self.out,
+                                                     "sources.json")))
+
+    # ---- 2) observed_at：ISO8601 带时区 ----
+    def test_observed_at_valid_tz_accepted(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, observed_at="2026-12-01T08:00:00+08:00")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
+
+    def test_observed_at_z_suffix_accepted(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, observed_at="2026-12-01T00:00:00Z")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
+
+    def test_observed_at_naive_rejected(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, observed_at="2026-12-01T00:00:00")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("bad_observed_at", item["reason"])
+
+    def test_observed_at_malformed_and_blank_rejected(self):
+        for bad in ("not-a-date", "2026-13-45T99:99:99Z", "  ", ""):
+            v = vrec("Foo", URL_FOO, FEED_FOO, observed_at=bad)
+            r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                             make_verified([v]),
+                             out=os.path.join(self.base, f"obs{abs(hash(bad))%9999}"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            item = self.out_json("audit.json",
+                                 out=os.path.join(self.base, f"obs{abs(hash(bad))%9999}"))["items"][0]
+            self.assertIn("bad_observed_at", item["reason"], bad)
+
+    # ---- 3) 目标入口契约：已核标志+依据才放行 ----
+    def test_contract_missing_is_preview_only(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        del v["target_contract"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+        self.assertEqual(item["reason"], "contract_missing")
+
+    def test_contract_unverified_flag_is_preview_only(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        v["target_contract"]["verified"] = "true"  # 字符串不冒充布尔
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+        self.assertEqual(item["reason"], "contract_unverified")
+
+    def test_contract_evidence_incomplete_is_preview_only(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        del v["target_contract"]["evidence"]["digest_sha256"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+        self.assertEqual(item["reason"], "contract_evidence_incomplete")
+
+    def test_contract_unsupported_id_is_preview_only(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        v["target_contract"]["contract_id"] = "some-other-seed-v9"
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+        self.assertEqual(item["reason"], "contract_unsupported")
+
+    def test_contract_evidence_version_mismatch_preview(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        v["target_contract"]["evidence"]["target_version"] = "v-OLD"
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+
+    def test_supported_contract_not_bound_to_commit(self):
+        # 契约按形状白名单放行：不依赖任何具体 commit 哈希
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        v["target_contract"]["evidence"]["digest_sha256"] = "c" * 64
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "accepted")
 
 
 class TestMalformed(Base):

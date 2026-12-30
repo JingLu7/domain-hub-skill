@@ -25,8 +25,20 @@
       {
         "id": "src-demo-existing",
         "name": "示例论文源",
-        "feedUrl": "https://feeds.example.org/papers.rss",
-        "tier": "T2"
+        "kind": "rss",
+        "config": {
+          "feedUrl": "https://feeds.example.org/papers.rss"
+        },
+        "tags": [
+          "论文/研究示例"
+        ],
+        "interval_minutes": null,
+        "owner_entity_id": null,
+        "participation_mode": "editorial",
+        "tier": "T2",
+        "enabled": true,
+        "site_fulltext": false,
+        "syndicate_fulltext": false
       }
     ]
   },
@@ -53,7 +65,18 @@
       "tier_evidence": "合成示例：媒体级论文聚合，非官方主体",
       "tags": [
         "论文/研究示例"
-      ]
+      ],
+      "target_contract": {
+        "contract_id": "seed-sources-additive-v1",
+        "verified": true,
+        "evidence": {
+          "target_version": "demo-offline-v1",
+          "reader_paths": [
+            "scripts/seed.ts"
+          ],
+          "digest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
     },
     {
       "name": "示例公众号（缺调度）",
@@ -74,7 +97,18 @@
       "tier_evidence": "合成示例：机构官方账号",
       "tags": [
         "官方示例"
-      ]
+      ],
+      "target_contract": {
+        "contract_id": "seed-sources-additive-v1",
+        "verified": true,
+        "evidence": {
+          "target_version": "demo-offline-v1",
+          "reader_paths": [
+            "scripts/seed.ts"
+          ],
+          "digest_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      }
     }
   ],
   "write_authorized": true

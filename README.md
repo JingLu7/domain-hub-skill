@@ -18,7 +18,7 @@ domain-hub-skill/
         ├── references/
         │   └── input-contract.md     # 输入契约与目标快照读取方法
         ├── scripts/convert.py        # 确定性离线转换（仅标准库，不联网）
-        ├── tests/test_convert.py     # 离线回归（39 例，正反例覆盖）
+        ├── tests/test_convert.py     # 离线回归（58 例，正反例覆盖）
         └── examples/                 # 合成可复跑样例（纯虚构，无真实数据）
             ├── report.demo.json
             └── verified.demo.json
@@ -30,7 +30,7 @@ domain-hub-skill/
 
 ```bash
 cd skills/aihot-migrate
-python3 -B -m unittest discover -s tests          # 39 tests OK
+python3 -B -m unittest discover -s tests          # 58 tests OK
 python3 scripts/convert.py examples/report.demo.json \
     examples/verified.demo.json --out /tmp/demo-out   # 重跑产物逐字节一致
 ```
@@ -46,6 +46,8 @@ python3 scripts/convert.py examples/report.demo.json \
 
 - convert.py 只处理 rss 源的离线预览产物；web_list/json_list/公众号等 kind 不在当前范围。
 - 脚本不联网、不读凭据、不推断分档、不内置词表；证据缺失一律待验，不伪造。
+- 程序只做形式校验（格式/枚举/范围/哈希形态），不判断证据真伪；"已核实"由核实方负责（见 references/input-contract.md 第 5 节）。
+- 目标放行需条目携带 target_contract 已核标志与依据（目标版本/读取器路径/实核摘要），且契约 id 在支持白名单内；缺证/未知/不支持只预览。
 - 未在任何真实目标站点上执行过端到端迁移；目标侧行为（seed 幂等、字段白名单、阈值校准）以目标仓库实际代码为准。
 
 ## 数据流

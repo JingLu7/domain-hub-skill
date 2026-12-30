@@ -21,6 +21,14 @@
   等价项合并保留多出处(provenance)；冲突组整体隔离(quarantine)。
 - 存量目标快照：target_snapshot.existing_sources[] 区分复用(reuse)/差异
   (diff)/暂停(paused_keep)，禁止覆盖、删除、重新启用。
+- 目标入口契约：每条 verified 源须带 target_contract（contract_id +
+  verified:true + evidence{target_version, reader_paths[], digest_sha256}）；
+  契约 id 在支持白名单内且依据齐备才放行；缺证/未核/不支持 -> preview_only。
+  支持与否按入口形状判断（解构 {sources}、只增不改、幂等），不硬绑 commit。
+- observed_at 必须为带时区的 ISO8601（标准库校验）；空白/畸形/无时区 -> 待验。
+- 存量核对覆盖全部受管字段语义（id/name/kind/config/tags/interval/owner/
+  participation_mode/tier/enabled/两全文授权）；旧值缺失不猜相等 ->
+  conflict_manual（需人工）；paused 优先 paused_keep；本脚本不执行管理更改。
 - tier 只接受核实方显式给定且位于 target_snapshot.vocabulary.tiers 的值
   （附 tier_evidence），脚本绝不从 priority/track_type/平台官方与否推断
   或抬档；无 tier 或词表外 -> pending_verification / rejected。
@@ -36,6 +44,7 @@ import json
 import os
 import re
 import sys
+from datetime import datetime
 from urllib.parse import unquote, urlsplit
 
 SENSITIVE_QUERY_RE = re.compile(
@@ -51,6 +60,17 @@ TAG_LEN_MAX = 60
 NAME_MAX = 200
 ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
+
+# 目标入口契约白名单：本脚本产物只兼容明确核过的 seed 入口形状
+# （解构 {sources:[...]}、逐条插入、ON CONFLICT(id) DO NOTHING 只增不改、
+#  可选字段带默认值）。条目按契约 id 给出 target_contract 已核标志与依据；
+# 支持与否按形状判断，不硬绑单个 commit。
+SUPPORTED_CONTRACT_IDS = ("seed-sources-additive-v1",)
+
+# 存量核对的受管字段：语义比较须覆盖全部；旧值缺失不猜相等 -> 冲突需人工
+MANAGED_FIELDS = ("id", "name", "kind", "config", "tags", "interval_minutes",
+                  "owner_entity_id", "participation_mode", "tier", "enabled",
+                  "site_fulltext", "syndicate_fulltext")
 
 
 class ConvertError(Exception):
@@ -106,6 +126,50 @@ def check_url(url, what):
 
 def _s(v):
     return v.strip() if isinstance(v, str) and v.strip() else None
+
+
+def parse_iso8601_tz(v):
+    """ISO8601 且必须带时区；空白/畸形/无时区 -> None。标准库实现。"""
+    if not isinstance(v, str) or not v.strip():
+        return None
+    t = v.strip()
+    if t.endswith(("Z", "z")):
+        t = t[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    return dt if dt.tzinfo is not None else None
+
+
+def check_contract(item, target_version):
+    """目标入口契约核验：条目须带 target_contract={contract_id, verified,
+    evidence:{target_version, reader_paths[], digest_sha256}}。
+    verified 非 true、缺依据、依据目标版本与本批不符、contract_id 不受
+    支持 -> 原因字符串或 None。支持与否按入口形状判断，不硬绑 commit。"""
+    tc = item.get("target_contract")
+    if not isinstance(tc, dict):
+        return "contract_missing"
+    cid = _s(tc.get("contract_id"))
+    if not cid:
+        return "contract_missing"
+    if tc.get("verified") is not True:
+        return "contract_unverified"
+    ev = tc.get("evidence")
+    if not isinstance(ev, dict):
+        return "contract_evidence_missing"
+    if not (_s(ev.get("target_version")) and _s(ev.get("digest_sha256"))
+            and SHA_RE.fullmatch(_s(ev.get("digest_sha256")) or "")):
+        return "contract_evidence_incomplete"
+    paths = ev.get("reader_paths")
+    if not (isinstance(paths, list) and paths
+            and all(_s(p) for p in paths)):
+        return "contract_evidence_incomplete"
+    if _s(ev.get("target_version")) != target_version:
+        return "contract_version_mismatch"
+    if cid not in SUPPORTED_CONTRACT_IDS:
+        return "contract_unsupported"
+    return None
 
 
 # ---------- 输入解析：report（Scout 结构 / 人工准备结构均兼容） ----------
@@ -242,7 +306,7 @@ def _evidence_gaps(rec):
         gaps.append("bad_feed_url")
     if not rec["runtime"]:
         gaps.append("missing_runtime")
-    if not rec["observed_at"]:
+    if rec["observed_at"] is None:
         gaps.append("missing_observed_at")
     fs = rec["first_sample"]
     if not (isinstance(fs, dict) and _s(fs.get("url")) and _s(fs.get("title"))):
@@ -275,7 +339,7 @@ def parse_verified_sources(ver_sources, target_version, vocab):
                         "owner_entity_id": None, "feedUrl_clean": None,
                         "feed_bad": True, "track_url_clean": None,
                         "track_bad": True, "snapshot_ok": False, "tier": None,
-                        "tags": None})
+                        "tags": None, "contract_reason": "contract_missing"})
             rec["reason"] = "not_object"
             recs.append(rec)
             continue
@@ -285,7 +349,12 @@ def parse_verified_sources(ver_sources, target_version, vocab):
         rec["entry_id"] = _s(item.get("entry_id") or item.get("id"))
         rec["entry_kind"] = _s(item.get("entry_kind") or item.get("kind"))
         rec["runtime"] = _s(item.get("runtime"))
-        rec["observed_at"] = _s(item.get("observed_at"))
+        # 时间：ISO8601 且必须带时区；空白/畸形/无时区 -> 待验，不冒充已核
+        raw_obs = item.get("observed_at")
+        rec["observed_at"] = (parse_iso8601_tz(raw_obs)
+                              if raw_obs is not None else None)
+        if raw_obs is not None and rec["observed_at"] is None:
+            rec["gaps"].append("bad_observed_at")
         rec["first_sample"] = item.get("first_sample")
         rec["body_status"] = _s(item.get("body_status"))
         rec["feedUrl"] = _s(item.get("feedUrl"))
@@ -361,6 +430,9 @@ def parse_verified_sources(ver_sources, target_version, vocab):
         rec["tags"] = tags if tag_ok else None
         if not tag_ok:
             rec["gaps"].append("bad_tags")
+        # 目标入口契约：已核标志+依据（目标版本/读取器路径/实核摘要）齐备
+        # 且契约受支持才可放行；缺证/未核/版本不符/不支持 -> 只预览
+        rec["contract_reason"] = check_contract(item, target_version)
         # 试采六项证据
         rec["gaps"].extend(_evidence_gaps(rec))
         recs.append(rec)
@@ -426,6 +498,11 @@ def group_and_merge(candidates, recs):
             decisions[idx] = {"action": "preview_only", "rec": match,
                               "reason": "target_version_mismatch"}
             continue
+        if match["contract_reason"]:
+            # 目标入口契约缺证/未核/不支持：只预览，不放行
+            decisions[idx] = {"action": "preview_only", "rec": match,
+                              "reason": match["contract_reason"]}
+            continue
         if match["reason"]:
             decisions[idx] = {"action": "rejected", "rec": match, "reason": match["reason"]}
             continue
@@ -451,21 +528,90 @@ def group_and_merge(candidates, recs):
     return decisions, groups_audit
 
 
-# ---------- 存量目标快照：复用/差异/暂停 ----------
+# ---------- 存量目标快照：复用/差异/暂停/冲突需人工 ----------
 
-def reconcile_existing(snap_existing, accepted_recs, target_version):
-    """目标快照 existing_sources[]：同 id 复用(reuse) / 内容差异(diff) / 暂停(paused_keep)。
-    一律不生成覆盖、删除、重新启用的产物；只出审计条目。"""
-    acc_by_id = {r["entry_id"]: r for r in accepted_recs if r["entry_id"]}
-    acc_by_feed = {r["feedUrl_clean"]: r for r in accepted_recs if r["feedUrl_clean"]}
+def _managed_values(ex, r):
+    """存量行与批内记录的受管字段值。
+    哨兵：字段在快照中不存在 -> MISSING（不猜相等 -> 冲突需人工）；
+    字段存在但为 null -> None（与批内 null 语义可比）。
+    本脚本只产新增对象，不做任何管理更改（覆盖/删除/重启用/改调度）。"""
+    _MISSING = "<missing>"
+    cfg = ex.get("config")
+    ex_feed = (cfg.get("feedUrl") if isinstance(cfg, dict)
+               else ex.get("feedUrl", _MISSING))
+    vals = {
+        "name": ex.get("name", _MISSING),
+        "kind": ex.get("kind", _MISSING),
+        "config.feedUrl": ex_feed,
+        "tags": ex.get("tags", _MISSING),
+        "interval_minutes": ex.get("interval_minutes", _MISSING),
+        "owner_entity_id": ex.get("owner_entity_id", _MISSING),
+        "participation_mode": ex.get("participation_mode", _MISSING),
+        "tier": ex.get("tier", _MISSING),
+        "enabled": ex.get("enabled", _MISSING),
+        "site_fulltext": ex.get("site_fulltext", _MISSING),
+        "syndicate_fulltext": ex.get("syndicate_fulltext", _MISSING),
+    }
+    # 匹配即同 id/同入口：id 不重复比对（派生 id 与存量 id 恒不同形）。
+    # 批内未给出的可选字段（interval/owner/tags）= 本批无意见，沿用存量；
+    # 存量给出具体值不构成差异（本脚本只增不改，不提供这些字段的更新）。
+    new = {
+        "name": r["name"], "kind": "rss", "config.feedUrl": r["feedUrl_clean"],
+        "tags": r["tags"],
+        "interval_minutes": r["interval_minutes"],
+        "owner_entity_id": r["owner_entity_id"],
+        "participation_mode": "editorial", "tier": r["tier"],
+        "enabled": True, "site_fulltext": False, "syndicate_fulltext": False,
+    }
+    return vals, new
+
+
+def _differs(field, old_v, new_v, batch_tags_given):
+    """受管字段语义比对：
+    - interval/owner：批内未表态（None）-> 本批无意见，不构成差异；
+    - tags：批内未给（None）-> 无意见；批内给了空表也是明确表态，
+      与存量非空 tags 不等 -> diff；
+    - 其余字段：严格相等。"""
+    if field == "interval_minutes" and new_v is None:
+        return False
+    if field == "owner_entity_id" and new_v is None:
+        return False
+    if field == "tags" and not batch_tags_given:
+        return False
+    return old_v != new_v
+
+
+def reconcile_existing(snap_existing, all_recs, target_version,
+                       tags_given=frozenset()):
+    """目标快照 existing_sources[] 逐条核对全部受管字段语义。
+    匹配键：entry_id 或入口 URL（track/feed），不限定 accepted——
+    待验/拒绝/预览条目同样参与核对，防止"未放行的差异被当不存在"。
+    - paused 优先：paused_keep，绝不重新启用；
+    - 不在本批：untouched；
+    - 全受管字段逐一相等（含 kind/config/tags/interval/owner/
+      participation_mode/tier/enabled/两全文授权）：reuse；
+    - 有字段不等：diff（绝不覆盖）；
+    - 受管字段旧值缺失：不猜相等 -> conflict_manual（冲突需人工，
+      本脚本不执行任何管理更改）。"""
+    by_id, by_feed = {}, {}
+    for r in all_recs:
+        if r["entry_id"]:
+            by_id.setdefault(r["entry_id"], r)
+        for key in {r["track_url_clean"], r["feedUrl_clean"]}:
+            if key and key != BAD_URL:
+                by_feed.setdefault(key, r)
     out = []
     for i, ex in enumerate(snap_existing):
         if not isinstance(ex, dict):
-            out.append({"existing_no": i, "action": "quarantine", "reason": "not_object"})
+            out.append({"existing_no": i, "action": "quarantine",
+                        "reason": "not_object"})
             continue
-        eid, feed = _s(ex.get("id")), _s(ex.get("feedUrl"))
+        eid = _s(ex.get("id"))
+        cfg = ex.get("config")
+        feed = _s(ex.get("feedUrl")) or (
+            _s(cfg.get("feedUrl")) if isinstance(cfg, dict) else None)
         row = {"existing_no": i, "existing_id": eid}
-        r = acc_by_id.get(eid) or (acc_by_feed.get(feed) if feed else None)
+        r = by_id.get(eid) or (by_feed.get(feed) if feed else None)
         if ex.get("paused") is True:
             row["action"] = "paused_keep"
             row["reason"] = "never_reenable"
@@ -473,11 +619,23 @@ def reconcile_existing(snap_existing, accepted_recs, target_version):
             row["action"] = "untouched"
             row["reason"] = "not_in_batch"
         else:
-            same = (ex.get("name") == r["name"]
-                    and _s(ex.get("feedUrl")) == r["feedUrl_clean"]
-                    and (ex.get("tier") or "T2") == (r.get("tier") or "T2"))
-            row["action"] = "reuse" if same else "diff"
-            row["reason"] = "identical" if same else "content_differs_never_overwrite"
+            old, new = _managed_values(ex, r)
+            missing = [f for f, v in old.items() if v == "<missing>"]
+            differing = [f for f, v in old.items()
+                         if v != "<missing>"
+                         and _differs(f, v, new.get(f),
+                                      r["no"] in tags_given)]
+            if missing:
+                row["action"] = "conflict_manual"
+                row["reason"] = "managed_fields_missing_in_snapshot"
+                row["fields"] = missing
+            elif differing:
+                row["action"] = "diff"
+                row["reason"] = "content_differs_never_overwrite"
+                row["fields"] = differing
+            else:
+                row["action"] = "reuse"
+                row["reason"] = "identical"
         out.append(row)
     return out
 
@@ -549,6 +707,8 @@ def build_audit(run_id, domain, target_version, snap_sha, in_digest,
         "groups": groups_audit,
         "existing": existing_rows,
         "items": items,
+        # 审计只含摘要哈希与枚举原因；原始 URL、凭据、访问令牌一律不入审计
+        # （上游 check_url 已拒含凭据/敏感参数的 URL，本文件不复制任何原文）。
     }
 
 
@@ -565,11 +725,22 @@ def main(argv=None):
         parse_verified(ver, run_id, domain)
     recs = parse_verified_sources(ver_sources, target_version, vocab)
     decisions, groups_audit = group_and_merge(candidates, recs)
-    accepted_recs = [d["rec"] for d in decisions.values()
-                     if d["action"] == "accepted"]
-    existing_rows = reconcile_existing(snap_existing, accepted_recs,
-                                       target_version)
+    # 存量核对用全部已解析记录（不限 accepted）：待验/拒绝/预览条目
+    # 与存量的关系同样要留痕，防止差异被静默吞掉。
+    tags_given = frozenset(
+        r["no"] for r in recs
+        if isinstance(r.get("tags"), list))  # 核实方显式给出过 tags（含空表）
+    existing_rows = reconcile_existing(snap_existing, recs, target_version,
+                                       tags_given)
     seed_obj = build_seed_sources(decisions)
+    # 只增不改的硬约束：与存量同 id 的条目，仅当全受管字段一致（reuse）
+    # 才允许以同 id 出现在新增产物中（幂等重发）；diff/conflict 一律剔除，
+    # 绝不以同 id 重发去改存量。
+    conflict_ids = {row["existing_id"] for row in existing_rows
+                    if row["action"] in ("diff", "conflict_manual")}
+    if conflict_ids:
+        seed_obj["sources"] = [
+            s for s in seed_obj["sources"] if s["id"] not in conflict_ids]
     sbytes = dump_sources(seed_obj)
     audit_doc = build_audit(
         run_id, domain, target_version, snap_sha,
