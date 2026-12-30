@@ -19,3 +19,6 @@ __pycache__/
 build/
 dist/
 .pytest_cache/
+
+# 演示产物（可重跑再生）
+skills/aihot-migrate/examples/.demo-out*/

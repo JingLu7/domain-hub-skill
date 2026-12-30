@@ -1,14 +1,10 @@
 # domain-hub-skill
 
-面向 Agent 的领域信息平台：自动发现、抓取、聚合领域信息源，并持续构建与维护领域知识库。
-
-## 项目目标
-
-为 Agent 提供可复用的领域信息能力：上游候选技能负责发现与接入信息源，下游技能负责内容聚合与知识库构建。本仓库以子 Skill 形式承载各环节，逐步拼装成完整的领域信息平台。
+面向 Agent 的领域信息平台：自动发现、抓取、聚合领域信息源，并持续构建与维护领域知识库。本仓库以子 Skill 形式承载各环节，逐步拼装成完整的领域信息平台。
 
 ## 当前状态
 
-当前仓库仅包含一个迁移子 Skill 旧稿（aihot-migrate），整体开发目标待定，尚未验证兼容性，不绑定具体板块或分支。
+含一个迁移子 Skill（aihot-migrate）：把已核实的领域信息源确定性地转换为信息聚合站点（AIHOT 系）可导入的离线产物。契约通用——不内置行业标签、板块或站点；标签词表、分档枚举、实体一律取自目标项目现场快照（由执行 Agent 读取写入输入）。兼容性以目标仓库实际代码为准，尚未在真实目标上执行过迁移。
 
 ## 目录
 
@@ -17,25 +13,45 @@ domain-hub-skill/
 ├── README.md
 ├── .gitignore
 └── skills/
-    └── aihot-migrate/        # AIHOT 迁移子 Skill 旧稿（待开发）
-        ├── SKILL.md
-        ├── scripts/convert.py
-        └── tests/test_convert.py
+    └── aihot-migrate/
+        ├── SKILL.md                  # 迁移执行流程（证据/范围/核查/验收）
+        ├── references/
+        │   └── input-contract.md     # 输入契约与目标快照读取方法
+        ├── scripts/convert.py        # 确定性离线转换（仅标准库，不联网）
+        ├── tests/test_convert.py     # 离线回归（39 例，正反例覆盖）
+        └── examples/                 # 合成可复跑样例（纯虚构，无真实数据）
+            ├── report.demo.json
+            └── verified.demo.json
 ```
 
-## 离线测试命令
+## 用法
 
-在 `skills/aihot-migrate/` 目录下执行（不触网）：
+### 离线回归与样例复跑（不触网）
 
 ```bash
 cd skills/aihot-migrate
-python3 -B -m unittest discover -s tests
+python3 -B -m unittest discover -s tests          # 39 tests OK
+python3 scripts/convert.py examples/report.demo.json \
+    examples/verified.demo.json --out /tmp/demo-out   # 重跑产物逐字节一致
 ```
+
+### 真实迁移（需目标仓库与用户授权）
+
+1. 执行 Agent 读目标仓库现场，按 `references/input-contract.md` 第 4 节生成 `target_snapshot`（信源配置哈希、标签词表、分档枚举、已核实体、存量源）。
+2. 核实方（Agent 或人工）准备 `report.json`（候选，Scout 报告或人工报告均可）与 `verified.json`（同批证据：run_id/domain 一致、范围/禁查/写入授权表态、逐源结构化证据）。
+3. 运行 `scripts/convert.py` 产出 `sources.json`（仅当有合格源）+ `audit.json`（输入/目标双摘要、逐项去向、存量核对）。
+4. 写入、投递、启用调度均需用户明确授权；无授权只预览。写入前重验快照哈希，写入后回读核对并留恢复路径。
+
+## 限制
+
+- convert.py 只处理 rss 源的离线预览产物；web_list/json_list/公众号等 kind 不在当前范围。
+- 脚本不联网、不读凭据、不推断分档、不内置词表；证据缺失一律待验，不伪造。
+- 未在任何真实目标站点上执行过端到端迁移；目标侧行为（seed 幂等、字段白名单、阈值校准）以目标仓库实际代码为准。
 
 ## 数据流
 
 ```
-信息源发现 → 内容抓取/订阅接入 → 内容聚合转换 → 知识库构建
+信息源发现（Scout 或人工准备） → 同批核实证据 → 离线转换/审计 → 授权后导入目标站点 → 知识库构建
 ```
 
 上游候选与入口（均为独立仓库，本仓库不绑定其板块/分支，兼容性未验证）：

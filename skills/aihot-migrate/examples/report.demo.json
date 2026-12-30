@@ -1,0 +1,60 @@
+{
+  "run_id": "demo-run-001",
+  "domain": "demo-domain",
+  "sections": [
+    {
+      "section_id": 1,
+      "section_name": "学术论文平台",
+      "status": "ok",
+      "entries": [
+        {
+          "name": "示例论文源",
+          "entry_id": "demo-arxiv",
+          "kind": "feed",
+          "intro": "合成示例，非真实数据",
+          "reason": "示例",
+          "url": "https://example.org/papers",
+          "access": {
+            "track_url": "https://example.org/papers",
+            "track_type": "subscribable"
+          }
+        },
+        {
+          "name": "未追踪示例源",
+          "kind": "website",
+          "access": {
+            "track_url": "https://untracked.example.org/page",
+            "track_type": "manual"
+          }
+        }
+      ]
+    },
+    {
+      "section_id": 2,
+      "section_name": "数据集与基准",
+      "status": "empty",
+      "entries": []
+    }
+  ],
+  "tracking": [
+    {
+      "source_name": "示例论文源",
+      "section_id": 1,
+      "track_url": "https://example.org/papers",
+      "track_method": "订阅(RSS)",
+      "track_type": "subscribable",
+      "priority": "P0"
+    },
+    {
+      "source_name": "示例公众号（缺调度）",
+      "section_id": 2,
+      "track_url": "https://mp.example.org/account",
+      "track_method": "关注",
+      "track_type": "followable",
+      "priority": "P1"
+    }
+  ],
+  "overview": {
+    "definition": "本对象一律被转换器忽略"
+  }
+}

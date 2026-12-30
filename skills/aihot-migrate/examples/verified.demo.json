@@ -1,0 +1,81 @@
+{
+  "run_id": "demo-run-001",
+  "domain": "demo-domain",
+  "target_version": "demo-offline-v1",
+  "scope_checked": true,
+  "investigation_allowed": true,
+  "target_snapshot": {
+    "sources_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "vocabulary": {
+      "tags": [
+        "论文/研究示例",
+        "官方示例",
+        "媒体示例"
+      ],
+      "tiers": [
+        "T1",
+        "T1_5",
+        "T2"
+      ],
+      "entities": [
+        "ent-demo-org"
+      ]
+    },
+    "existing_sources": [
+      {
+        "id": "src-demo-existing",
+        "name": "示例论文源",
+        "feedUrl": "https://feeds.example.org/papers.rss",
+        "tier": "T2"
+      }
+    ]
+  },
+  "sources": [
+    {
+      "name": "示例论文源",
+      "origin": "scout",
+      "selected": true,
+      "entry_id": "demo-arxiv",
+      "entry_kind": "feed",
+      "kind": "rss",
+      "track_url": "https://example.org/papers",
+      "feedUrl": "https://feeds.example.org/papers.rss",
+      "runtime": "离线夹具",
+      "observed_at": "2026-01-01T00:00:00Z",
+      "first_sample": {
+        "url": "https://feeds.example.org/papers.rss#1",
+        "title": "合成样本文档"
+      },
+      "body_status": "excerpt",
+      "verified": true,
+      "enabled": true,
+      "tier": "T2",
+      "tier_evidence": "合成示例：媒体级论文聚合，非官方主体",
+      "tags": [
+        "论文/研究示例"
+      ]
+    },
+    {
+      "name": "示例公众号（缺调度）",
+      "origin": "manual",
+      "selected": true,
+      "entry_id": "demo-mp",
+      "entry_kind": "account",
+      "kind": "mp_account",
+      "track_url": "https://mp.example.org/account",
+      "feedUrl": null,
+      "runtime": "离线夹具",
+      "observed_at": "2026-01-01T00:00:00Z",
+      "first_sample": null,
+      "body_status": null,
+      "verified": true,
+      "enabled": true,
+      "tier": "T1_5",
+      "tier_evidence": "合成示例：机构官方账号",
+      "tags": [
+        "官方示例"
+      ]
+    }
+  ],
+  "write_authorized": true
+}

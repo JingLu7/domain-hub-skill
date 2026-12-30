@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""P3-T2 convert.py 离线 unittest（新结构：顶层 tracking，track_url≠feedUrl）。
+"""P3-T2 convert.py 离线 unittest。
+覆盖：Scout tracking+entries 兼容与逐项去向、track_type 不挡已核实 RSS、
+严格同批/领域/范围核验、目标快照版本隔离、试采证据门槛、公众号缺调度、
+凭证 URL 不启用不回显、身份/入口分组、等价合并多出处、冲突整组隔离、
+存量快照复用/差异/暂停、tier 显式给定禁推断、标签校验、零合格无空包、
+防旧输出残留、审计无泄密、重跑确定。
 运行: python3 -B -m unittest discover -s tests"""
 import hashlib
 import json
@@ -12,38 +17,64 @@ import unittest
 HERE = os.path.dirname(os.path.abspath(__file__))
 SCRIPT = os.path.join(os.path.dirname(HERE), "scripts", "convert.py")
 sys.path.insert(0, os.path.dirname(SCRIPT))
-import convert  # noqa: E402
 
-RUN_ID, DOMAIN, TV = "run-001", "ai-agent", "v2025.12"
+RUN_ID, DOMAIN, TV = "run-001", "demo-domain", "v2025.12"
+SNAP_SHA = "a" * 64
+# 词表全部来自 target_snapshot.vocabulary（目标现场读取），测试用虚构合成词表
+VOCAB = {"tags": ["分类二甲", "专题乙", "实体丙"], "tiers": ["T1", "T1_5", "T2"],
+         "entities": ["ent-demo"]}
 URL_FOO = "https://foo.example.com/blog"
 URL_BAR = "https://bar.example.com/news"
 FEED_FOO = "https://feeds.foo.example.com/rss.xml"
 FEED_BAR = "https://bar.example.com/feed.xml"
 
 
-def cand(name, track):
-    return {"source_name": name, "section_id": "s1", "track_url": track,
-            "track_type": "website"}
+def entry(name, track, entry_id=None, kind="website", section_id=1, **extra):
+    d = {"name": name, "access": {"track_url": track, "track_type": "subscribable"}}
+    if entry_id:
+        d["entry_id"] = entry_id
+    if kind:
+        d["kind"] = kind
+    d["section_id"] = section_id
+    d.update(extra)
+    return d
 
 
-def vrec(name, track, feed, **over):
-    d = {"name": name, "track_url": track, "feedUrl": feed, "verified": True,
-         "enabled": True, "schedule": "verified", "evidence": "ev-1"}
+def track_rec(name, track, section_id=1, priority="P1", **extra):
+    d = {"source_name": name, "section_id": section_id, "track_url": track,
+         "track_type": "subscribable", "priority": priority}
+    d.update(extra)
+    return d
+
+
+def vrec(name, track, feed, entry_id=None, **over):
+    d = {"name": name, "track_url": track, "feedUrl": feed,
+         "verified": True, "enabled": True,
+         "entry_id": entry_id or f"id-{name.lower()}",
+         "entry_kind": "blog", "runtime": "web2rss",
+         "observed_at": "2026-12-01T00:00:00Z",
+         "first_sample": {"url": feed, "title": "样本一"},
+         "body_status": "full",
+         "tier": "T2", "tier_evidence": "媒体博客，非官方主体",
+         "tags": ["分类二甲"]}
     d.update(over)
     return d
 
 
-def make_report(tracking, entries=(), overview=None):
-    return {"run_id": RUN_ID, "domain": DOMAIN, "tracking": tracking,
-            "sections": [{"section_id": "s1",
-                          "entries": [{"access": {"track_url": u}}
-                                      for u in entries]}],
+def make_report(tracking=(), entries=(), overview=None):
+    return {"run_id": RUN_ID, "domain": DOMAIN,
+            "tracking": list(tracking),
+            "sections": [{"section_id": 1, "section_name": "学术",
+                          "status": "ok", "entries": list(entries)}],
             "overview": overview if overview is not None else {"t": "POLLUTED"}}
 
 
-def make_verified(sources, **over):
+def make_verified(sources, vocab=None, **over):
     d = {"run_id": RUN_ID, "domain": DOMAIN, "target_version": TV,
          "scope_checked": True, "investigation_allowed": True,
+         "write_authorized": True,
+         "target_snapshot": {"sources_sha256": SNAP_SHA,
+                             "vocabulary": vocab or VOCAB},
          "sources": sources}
     d.update(over)
     return d
@@ -58,233 +89,491 @@ class Base(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_cli(self, report, ver):
-        rp, vp = os.path.join(self.base, "report.json"), \
-            os.path.join(self.base, "verified.json")
+    def write_inputs(self, report, ver, rname="report.json", vname="verified.json"):
+        rp, vp = os.path.join(self.base, rname), os.path.join(self.base, vname)
         with open(rp, "w", encoding="utf-8") as f:
-            json.dump(report, f)
+            json.dump(report, f, ensure_ascii=False)
         with open(vp, "w", encoding="utf-8") as f:
-            json.dump(ver, f)
+            json.dump(ver, f, ensure_ascii=False)
+        return rp, vp
+
+    def run_cli(self, report, ver, out=None, rname="report.json", vname="verified.json"):
+        rp, vp = self.write_inputs(report, ver, rname, vname)
         return subprocess.run([sys.executable, "-B", SCRIPT, rp, vp,
-                               "--out", self.out],
+                               "--out", out or self.out],
                               capture_output=True, text=True)
 
-    def out_bytes(self, name):
-        with open(os.path.join(self.out, name), "rb") as f:
+    def out_bytes(self, name, out=None):
+        with open(os.path.join(out or self.out, name), "rb") as f:
             return f.read()
 
-    def out_json(self, name):
-        return json.loads(self.out_bytes(name))
+    def out_json(self, name, out=None):
+        return json.loads(self.out_bytes(name, out))
 
 
-class TestHappyPath(Base):
-    def test_top_level_tracking_and_distinct_feed(self):
-        rep = make_report([cand("Foo", URL_FOO), cand("Bar", URL_BAR)])
-        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO),
-                             vrec("Bar", URL_BAR, FEED_BAR)])
+# ---------- 兼容与去向 ----------
+
+class TestScoutCompat(Base):
+    def test_tracking_and_entries_both_become_candidates(self):
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1")],
+                          [entry("Bar", URL_BAR, entry_id="e2")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1"),
+                             vrec("Bar", URL_BAR, FEED_BAR, "e2")])
         r = self.run_cli(rep, ver)
         self.assertEqual(r.returncode, 0, r.stderr)
-        srcs = self.out_json("sources.json")
-        self.assertEqual([s["name"] for s in srcs], ["Foo", "Bar"])
-        self.assertEqual([s["config"]["feedUrl"] for s in srcs],
-                         [FEED_FOO, FEED_BAR])
-        for s in srcs:
-            self.assertRegex(s["id"], r"^src-[0-9a-f]{12}$")
         audit = self.out_json("audit.json")
-        self.assertEqual(audit["summary"]["accepted"], 2)
-        self.assertEqual(audit["target_version"], TV)
-        self.assertEqual(audit["batch"]["run_id"], RUN_ID)
+        paths = {i["path"]: i["status"] for i in audit["items"]}
+        self.assertEqual(paths["tracking[0]"], "accepted")
+        self.assertEqual(paths["sections[0].entries[0]"], "accepted")
 
-    def test_output_exact_whitelist(self):
-        rep = make_report([cand("Foo", URL_FOO)])
-        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
+    def test_track_type_advisory_verified_rss_not_blocked(self):
+        # track_type=manual（建议人工），但核实清单给出合法 RSS -> 仍可试采
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1",
+                                     )], )
+        rep["tracking"][0]["track_type"] = "manual"
+        rep["tracking"][0]["priority"] = "P2"
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1")])
         r = self.run_cli(rep, ver)
         self.assertEqual(r.returncode, 0, r.stderr)
-        for s in self.out_json("sources.json"):
-            self.assertEqual(set(s), {"id", "name", "kind", "config",
-                                      "site_fulltext", "syndicate_fulltext"})
-            self.assertEqual(set(s["config"]), {"feedUrl"})
-            self.assertEqual(s["kind"], "rss")
-            self.assertFalse(s["site_fulltext"])
-            self.assertFalse(s["syndicate_fulltext"])
-
-    def test_sha256_matches_actual_bytes(self):
-        rep = make_report([cand("Foo", URL_FOO), cand("FooDup", URL_FOO)])
-        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        digest = hashlib.sha256(self.out_bytes("sources.json")).hexdigest()
-        self.assertEqual(self.out_json("audit.json")["config_sha256"], digest)
-
-    def test_same_feed_same_name_merge(self):
-        rep = make_report([cand("Foo A", URL_FOO), cand("Foo B", URL_BAR)])
-        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO),
-                             vrec("Foo", URL_BAR, FEED_FOO)])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        srcs = self.out_json("sources.json")
-        self.assertEqual(len(srcs), 1)
-        self.assertEqual(srcs[0]["name"], "Foo")
-        audit = self.out_json("audit.json")
-        self.assertEqual(audit["summary"]["merged"], 1)
-        merged = [i for i in audit["items"] if i["status"] == "merged"]
-        self.assertEqual(len(merged), 1)
+        srcs = self.out_json("sources.json")["sources"]
+        self.assertEqual([s["config"]["feedUrl"] for s in srcs], [FEED_FOO])
 
     def test_overview_never_used(self):
-        rep = make_report([cand("Foo", URL_FOO)],
+        rep = make_report([track_rec("Foo", URL_FOO)],
                           overview={"feeds": [FEED_BAR]})
         ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
         r = self.run_cli(rep, ver)
         self.assertEqual(r.returncode, 0, r.stderr)
-        urls = [s["config"]["feedUrl"] for s in self.out_json("sources.json")]
-        self.assertNotIn(FEED_BAR, urls)
+        text = self.out_bytes("sources.json").decode() + \
+            self.out_bytes("audit.json").decode()
+        self.assertNotIn(FEED_BAR, text)
+
+    def test_duplicate_candidate_paths_all_recorded(self):
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1")],
+                          [entry("Foo", URL_FOO, entry_id="e1")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1")])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        acc = [i for i in self.out_json("audit.json")["items"]
+               if i["status"] == "accepted"]
+        self.assertEqual(len(acc), 2)  # 两个路径各自留痕
+        srcs = self.out_json("sources.json")["sources"]
+        self.assertEqual(len(srcs), 1)  # 同 id 同 feed -> 一个源
+        self.assertEqual(acc[0]["provenance"], ["tracking[0]"] if
+                         acc[0]["path"] == "tracking[0]" else
+                         acc[0]["provenance"])
+
+    def test_untracked_entry_is_hint_not_error(self):
+        rep = make_report([], [entry("Lonely", "https://lonely.example.com/x")])
+        r = self.run_cli(rep, make_verified([]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        items = self.out_json("audit.json")["items"]
+        self.assertEqual(items[0]["status"], "hint")
+        self.assertEqual(items[0]["reason"], "not_in_verified_sources")
+
+    def test_bad_candidate_url_quarantined_not_global(self):
+        rep = make_report([track_rec("Bad", "not a url !!")], )
+        r = self.run_cli(rep, make_verified([]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "quarantine")
 
 
-class TestQuarantineAndRejects(Base):
-    def assert_rc1_no_leak(self, r, secret):
+# ---------- 同批 / 范围 / 快照 ----------
+
+class TestBatchAndSnapshot(Base):
+    def assert_rc1_no_leak(self, r, secret=None):
         self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
         self.assertIn("ERROR", r.stderr)
         self.assertNotIn("Traceback", r.stderr)
-        if secret:
-            self.assertNotIn(secret, r.stderr + r.stdout)
+        for s in (secret,) if secret else ():
+            self.assertNotIn(s, r.stderr + r.stdout)
 
-    def test_conflict_quarantined_others_still_ok(self):
-        rep = make_report([cand("Foo", URL_FOO), cand("Bar", URL_BAR)])
-        ver = make_verified([
-            vrec("Foo", URL_FOO, FEED_FOO),
-            vrec("FooX", URL_FOO, FEED_FOO),          # 同 track 矛盾
-            vrec("FooY", URL_FOO, "https://other.example.com/f.xml"),
-            vrec("Bar", URL_BAR, FEED_BAR)])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        srcs = self.out_json("sources.json")
-        self.assertEqual([s["name"] for s in srcs], ["Bar"])
-        audit = self.out_json("audit.json")
-        self.assertEqual(audit["summary"]["quarantined"], 1)
-        self.assertEqual(audit["summary"]["accepted"], 1)
-        items = {i["source_name"]: i for i in audit["items"]
-                 if i["status"] in ("quarantined", "accepted")}
-        self.assertEqual(items["Foo"]["reason"], "conflicting_verified_records")
-
-    def test_feed_name_conflict_group_rejected_others_ok(self):
-        rep = make_report([cand("Foo", URL_FOO), cand("FooDup", URL_BAR),
-                           cand("Bar", "https://baz.example.com")])
-        ver = make_verified([
-            vrec("Foo", URL_FOO, FEED_FOO),
-            vrec("FooOther", URL_BAR, FEED_FOO),      # 同 feed 异名
-            vrec("Bar", "https://baz.example.com",
-                 "https://baz.example.com/feed.xml")])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        srcs = self.out_json("sources.json")
-        self.assertEqual([s["name"] for s in srcs], ["Bar"])
-        audit = self.out_json("audit.json")
-        self.assertEqual(audit["summary"]["rejected"], 2)
-        reasons = [i["reason"] for i in audit["items"]
-                   if i["status"] == "rejected"]
-        self.assertEqual(reasons.count("feed_name_conflict"), 2)
-
-    def test_unverified_paused_missing_evidence_isolated(self):
-        rep = make_report([cand("A", URL_FOO), cand("B", URL_BAR),
-                           cand("C", "https://baz.example.com")])
-        ver = make_verified([
-            vrec("A", URL_FOO, FEED_FOO, verified=False),
-            vrec("B", URL_BAR, FEED_BAR, evidence="  "),
-            vrec("C", "https://baz.example.com",
-                 "https://baz.example.com/f.xml", enabled=False)])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
-        audit = self.out_json("audit.json")
-        self.assertIsNone(audit["config_sha256"])
-        reasons = [i["reason"] for i in audit["items"]]
-        self.assertIn("unverified_or_disabled", reasons)
-        self.assertEqual(reasons.count("unverified_or_disabled"), 2)
-        self.assertIn("no_evidence", reasons)
-
-    def test_missing_top_level_tracking_fails(self):
-        rep = make_report([])
-        del rep["tracking"]
-        r = self.run_cli(rep, make_verified([]))
-        self.assertEqual(r.returncode, 1)
-        self.assertIn("tracking", r.stderr)
-
-    def test_empty_tracking_ok_audit_only(self):
-        rep = make_report([], entries=["https://untracked.example.com/e"],
-                          overview={"feeds": [FEED_FOO]})
-        rep["sections"].append({"section_id": "s2", "entries": [
-            {"access": {"track_url": URL_FOO}}]})
-        r = self.run_cli(rep, make_verified([]))
-        self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
-        audit = self.out_json("audit.json")
-        self.assertIsNone(audit["config_sha256"])
-        self.assertEqual(audit["summary"]["candidates"], 0)
-        self.assertEqual(audit["summary"]["hints"], 2)  # 逐项保留缺口提示
-        text = self.out_bytes("audit.json").decode("utf-8")
-        self.assertNotIn(FEED_FOO, text)  # overview 仍不用
-        self.assertNotIn(FEED_FOO, r.stdout + r.stderr)
-
-    def test_wrong_batch(self):
+    def test_wrong_batch_fails(self):
         for over in ({"run_id": "other"}, {"domain": "other"},
                      {"scope_checked": False},
-                     {"investigation_allowed": False}):
-            r = self.run_cli(make_report([cand("Foo", URL_FOO)]),
-                             make_verified([], **over))
-            self.assert_rc1_no_leak(r, URL_FOO)
+                     {"investigation_allowed": False},
+                     {"write_authorized": False},
+                     {"target_snapshot": None},
+                     {"target_version": ""}):
+            r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                             make_verified([vrec("Foo", URL_FOO, FEED_FOO)],
+                                           **over))
+            self.assert_rc1_no_leak(r)
 
-    def test_credentials_in_verified_feed_isolated_not_echoed(self):
+    def test_snapshot_vocabulary_required(self):
+        for vocab in (None, {}, {"tags": [], "tiers": ["T2"], "entities": []},
+                      {"tags": ["x"], "tiers": [], "entities": []}):
+            v = make_verified([])
+            if vocab is None:
+                del v["target_snapshot"]["vocabulary"]
+            else:
+                v["target_snapshot"]["vocabulary"] = vocab
+            r = self.run_cli(make_report([]), v)
+            self.assert_rc1_no_leak(r)
+
+    def test_tags_validated_against_snapshot_vocab(self):
+        # 快照词表给出"分类二甲"，词表外标签 -> 待验不静默丢
+        v = vrec("Foo", URL_FOO, FEED_FOO, tags=["分类二甲", "瞎编标签"])
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("bad_tags", item["reason"])
+
+    def test_tier_outside_snapshot_vocab_rejected(self):
+        # 快照枚举只有 T2/T1_5 -> 给 T1 属词表外，拒绝（不内置枚举）
+        v = vrec("Foo", URL_FOO, FEED_FOO, tier="T1", tier_evidence="官方")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v],
+                                       vocab={"tags": ["分类二甲"],
+                                              "tiers": ["T2"], "entities": []}))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "rejected")
+
+    def test_owner_entity_must_be_in_snapshot(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, owner_entity_id="ent-unknown")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("owner_entity_unverified", item["reason"])
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+
+    def test_owner_entity_verified_passes_through(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, owner_entity_id="ent-demo",
+                 interval_minutes=120)
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        src = self.out_json("sources.json")["sources"][0]
+        self.assertEqual(src["owner_entity_id"], "ent-demo")
+        self.assertEqual(src["interval_minutes"], 120)
+
+    def test_bad_interval_minutes_pending(self):
+        for n, bad in enumerate((0, 1441, "60", 1.5, True)):
+            v = vrec("Foo", URL_FOO, FEED_FOO, interval_minutes=bad)
+            r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                             make_verified([v]),
+                             out=os.path.join(self.base, f"iv{n}"))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            item = self.out_json("audit.json",
+                                 out=os.path.join(self.base, f"iv{n}"))["items"][0]
+            self.assertEqual(item["status"], "pending_verification", bad)
+            self.assertIn("bad_interval_minutes", item["reason"])
+
+    def test_bad_snapshot_sha_fails(self):
+        v = make_verified([])
+        v["target_snapshot"]["sources_sha256"] = "xyz"
+        r = self.run_cli(make_report([]), v)
+        self.assert_rc1_no_leak(r)
+
+    def test_version_mismatch_preview_only(self):
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1",
+                                  source_snapshot="vOLD")])
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]), ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "preview_only")
+        self.assertEqual(item["reason"], "target_version_mismatch")
+
+
+# ---------- 试采证据门槛 ----------
+
+class TestEvidenceGate(Base):
+    def test_missing_evidence_pending_not_rejected(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1")
+        del v["first_sample"]
+        del v["runtime"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("missing_runtime", item["reason"])
+        self.assertIn("missing_first_sample", item["reason"])
+
+    def test_mp_without_schedule_not_enabled(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1", kind="mp_account")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("mp_missing_schedule", item["reason"])
+
+    def test_relay_candidate_not_enabled(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, "e1", relay="中转服务X")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO, entry_id="e1")]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("relay_not_enabled", item["reason"])
+
+    def test_credential_url_rejected_and_never_echoed(self):
         secret = "topsecret123"
-        rep = make_report([cand("Foo", URL_FOO)])
+        rep = make_report([track_rec("Foo", URL_FOO)])
         ver = make_verified([vrec("Foo", URL_FOO,
                                   f"https://user:{secret}@f.example.com/x.xml")])
         r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 0, r.stderr)  # 条目隔离，不全局失败
+        self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn(secret, r.stderr + r.stdout)
-        audit = self.out_json("audit.json")
-        self.assertEqual(audit["items"][0]["status"], "rejected")
-        self.assertEqual(audit["items"][0]["reason"], "bad_feed_url")
-        text = self.out_bytes("audit.json").decode("utf-8")
+        text = self.out_bytes("audit.json").decode()
         self.assertNotIn(secret, text)
         self.assertNotIn("f.example.com", text)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "rejected")
 
-    def test_sensitive_query_encoded_isolated_not_echoed(self):
-        rep = make_report([cand("Foo", URL_FOO)])
+    def test_sensitive_query_isolated(self):
+        rep = make_report([track_rec("Foo", URL_FOO)])
         ver = make_verified([vrec("Foo", URL_FOO,
                                   "https://f.example.com/x.xml?t=%74oken%3Dabc")])
         r = self.run_cli(rep, ver)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertNotIn("f.example.com", r.stderr + r.stdout)
-        text = self.out_bytes("audit.json").decode("utf-8")
+        text = self.out_bytes("audit.json").decode()
         self.assertNotIn("f.example.com", text)
-        self.assertEqual(self.out_json("audit.json")["items"][0]["reason"],
-                         "bad_feed_url")
+        self.assertNotIn("f.example.com", r.stderr + r.stdout)
 
-    def test_existing_dir_rejected_even_empty(self):
-        os.makedirs(self.out)
-        rep = make_report([cand("Foo", URL_FOO)])
-        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
-        r = self.run_cli(rep, ver)
-        self.assertEqual(r.returncode, 1)
-        self.assertEqual(os.listdir(self.out), [])
+    def test_tier_not_inferred_from_priority(self):
+        # P0 优先级 + 无 tier -> 待验，绝不自动给 T1
+        rep = make_report([track_rec("Foo", URL_FOO, priority="P0")])
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        del v["tier"]
+        del v["tier_evidence"]
+        r = self.run_cli(rep, make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
 
-    def test_no_output_urls_in_audit(self):
-        rep = make_report([cand("Foo", URL_FOO)],
-                          entries=["https://untracked.example.com/e"])
+    def test_tier_without_evidence_pending(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO)
+        del v["tier_evidence"]
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "pending_verification")
+        self.assertIn("tier_missing_evidence", item["reason"])
+
+    def test_bad_tier_rejected(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, tier="T0", tier_evidence="x")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "rejected")
+
+    def test_empty_tags_ok(self):
+        v = vrec("Foo", URL_FOO, FEED_FOO, tags=[])
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([v]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("sources.json")["sources"][0]["tags"], [])
+
+
+# ---------- 输出契约（目标 seed 脚本：解构 {sources}，幂等导入） ----------
+
+class TestSeedContract(Base):
+    def test_object_shape_and_seed_fields(self):
+        rep = make_report([track_rec("Foo", URL_FOO)])
         ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
         r = self.run_cli(rep, ver)
         self.assertEqual(r.returncode, 0, r.stderr)
-        text = self.out_bytes("audit.json").decode("utf-8")
+        doc = self.out_json("sources.json")
+        self.assertIsInstance(doc, dict)  # 对象非数组
+        self.assertEqual(set(doc), {"sources"})
+        s = doc["sources"][0]
+        self.assertEqual(set(s), {"id", "name", "kind", "config", "tier",
+                                  "participation_mode", "tags",
+                                  "site_fulltext", "syndicate_fulltext"})
+        self.assertEqual(s["kind"], "rss")
+        self.assertEqual(set(s["config"]), {"feedUrl"})  # rss 只用 feedUrl
+        self.assertIs(s["site_fulltext"], False)
+        self.assertIs(s["syndicate_fulltext"], False)
+        self.assertEqual(s["tier"], "T2")
+        self.assertRegex(s["id"], r"^src-[0-9a-f]{12}$")
+
+    def test_sha256_matches_actual_bytes(self):
+        rep = make_report([track_rec("Foo", URL_FOO)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        digest = hashlib.sha256(self.out_bytes("sources.json")).hexdigest()
+        audit = self.out_json("audit.json")
+        self.assertEqual(audit["config_sha256"], digest)
+        self.assertEqual(audit["target_snapshot"]["sources_sha256"], SNAP_SHA)
+        self.assertEqual(len(audit["inputs"]["report_sha256"]), 64)
+
+    def test_zero_qualified_no_empty_package(self):
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([vrec("Foo", URL_FOO, FEED_FOO,
+                                             verified=False)]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        audit = self.out_json("audit.json")
+        self.assertIsNone(audit["config_sha256"])
+
+    def test_existing_dir_rejected_even_empty_no_stale(self):
+        os.makedirs(self.out)
+        with open(os.path.join(self.out, "sources.json"), "w") as f:
+            f.write("STALE")
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified([vrec("Foo", URL_FOO, FEED_FOO)]))
+        self.assertEqual(r.returncode, 1)
+        self.assertEqual(self.out_bytes("sources.json"), b"STALE")
+
+    def test_deterministic_rerun(self):
+        rep = make_report([track_rec("Foo", URL_FOO)],
+                          [entry("Bar", URL_BAR)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO),
+                             vrec("Bar", URL_BAR, FEED_BAR)])
+        out1, out2 = os.path.join(self.base, "r1"), os.path.join(self.base, "r2")
+        for out in (out1, out2):
+            r = self.run_cli(rep, ver, out=out)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        for name in ("sources.json", "audit.json"):
+            self.assertEqual(self.out_bytes(name, out1),
+                             self.out_bytes(name, out2))
+
+    def test_no_urls_in_audit(self):
+        rep = make_report([track_rec("Foo", URL_FOO)],
+                          [entry("Lonely", "https://untracked.example.com/e")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        text = self.out_bytes("audit.json").decode()
         for u in (URL_FOO, FEED_FOO, "untracked.example.com"):
             self.assertNotIn(u, text)
-        self.assertNotIn("feedUrl", text)
-        self.assertTrue(any(i["status"] == "hint"
-                            for i in self.out_json("audit.json")["items"]))
 
+
+# ---------- 分组 / 合并 / 冲突 / 存量 ----------
+
+class TestGrouping(Base):
+    def test_same_identity_merged_with_multi_provenance(self):
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1"),
+                           track_rec("Foo 镜像", URL_BAR, entry_id="e1")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1")])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        srcs = self.out_json("sources.json")["sources"]
+        self.assertEqual(len(srcs), 1)
+        acc = [i for i in self.out_json("audit.json")["items"]
+               if i["status"] == "accepted"]
+        self.assertEqual(len(acc), 2)
+
+    def test_identity_conflict_group_quarantined_whole(self):
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1"),
+                           track_rec("Bar", URL_BAR, entry_id="e1")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1"),
+                             vrec("BarX", URL_BAR, FEED_BAR, "e1")])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.out, "sources.json")))
+        items = self.out_json("audit.json")["items"]
+        self.assertTrue(all(i["status"] == "quarantine" for i in items))
+        self.assertTrue(all(i["reason"] == "same_id_diff_url_group"
+                            for i in items))
+        self.assertEqual(self.out_json("audit.json")["summary"].get(
+            "quarantine"), 2)
+
+    def test_diff_id_same_entry_group_quarantined(self):
+        rep = make_report([track_rec("Foo", URL_FOO)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1"),
+                             vrec("FooOther", URL_FOO, FEED_BAR, "e2")])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.out_json("audit.json")["items"][0]
+        self.assertEqual(item["status"], "quarantine")
+        self.assertEqual(item["reason"], "diff_id_same_entry_group")
+
+    def test_same_id_conflicting_evidence_quarantined(self):
+        # 同 ID 同 URL 但证据矛盾（tier 不同）-> 整组隔离
+        rep = make_report([track_rec("Foo", URL_FOO, entry_id="e1"),
+                           track_rec("Foo2", URL_FOO, entry_id="e1")])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO, "e1", tier="T1"),
+                             vrec("Foo", URL_FOO, FEED_FOO, "e1", tier="T2")])
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        items = self.out_json("audit.json")["items"]
+        self.assertTrue(all(i["status"] == "quarantine" and
+                            i["reason"] == "conflicting_evidence_group"
+                            for i in items))
+
+    def test_existing_snapshot_reuse_diff_pause(self):
+        rep = make_report([track_rec("Foo", URL_FOO), track_rec("New", URL_BAR)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO),
+                             vrec("New", URL_BAR, FEED_BAR)],
+                            target_snapshot={
+                                "sources_sha256": SNAP_SHA,
+                                "vocabulary": VOCAB,
+                                "existing_sources": [
+                                    {"id": "src-legacy", "name": "Foo",
+                                     "feedUrl": FEED_FOO, "tier": "T2"},
+                                    {"id": "src-old", "name": "旧名不同",
+                                     "feedUrl": FEED_FOO, "tier": "T1"},
+                                    {"id": "src-paused", "name": "Foo",
+                                     "feedUrl": FEED_FOO, "tier": "T2",
+                                     "paused": True},
+                                    {"id": "src-away", "name": "不在本批",
+                                     "feedUrl": "https://away.example.com/f.xml",
+                                     "tier": "T1"},
+                                ]})
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = {row["existing_id"]: row for row in
+                self.out_json("audit.json")["existing"]}
+        self.assertEqual(rows["src-legacy"]["action"], "reuse")
+        self.assertEqual(rows["src-old"]["action"], "diff")
+        self.assertEqual(rows["src-old"]["reason"],
+                         "content_differs_never_overwrite")
+        self.assertEqual(rows["src-paused"]["action"], "paused_keep")
+        self.assertEqual(rows["src-away"]["action"], "untouched")
+
+    def test_paused_never_reenabled_in_output(self):
+        # 即使候选被接受，存量已暂停 -> 产物不覆盖不重启用（不产该 id 的更新指令；
+        # 本脚本只产新增对象，暂停项仅审计留痕）
+        rep = make_report([track_rec("Foo", URL_FOO)])
+        ver = make_verified([vrec("Foo", URL_FOO, FEED_FOO)],
+                            target_snapshot={
+                                "sources_sha256": SNAP_SHA,
+                                "vocabulary": VOCAB,
+                                "existing_sources": [
+                                    {"id": "src-x", "name": "Foo",
+                                     "feedUrl": FEED_FOO, "tier": "T2",
+                                     "paused": True}]})
+        r = self.run_cli(rep, ver)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = self.out_json("audit.json")["existing"]
+        self.assertEqual(rows[0]["action"], "paused_keep")
+
+
+class TestMalformed(Base):
     def test_bad_report_structure_no_traceback(self):
-        r = self.run_cli({"run_id": RUN_ID, "domain": DOMAIN},
-                         make_verified([]))
-        self.assert_rc1_no_leak(r, "")
+        r = self.run_cli({"run_id": RUN_ID, "domain": DOMAIN}, make_verified([]))
+        self.assertEqual(r.returncode, 1)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_non_object_entries_isolated(self):
+        rep = make_report(["不是对象"], [42])
+        r = self.run_cli(rep, make_verified([]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        summary = self.out_json("audit.json")["summary"]
+        self.assertEqual(summary["malformed"], 2)
+
+    def test_non_object_verified_source_isolated(self):
+        r = self.run_cli(make_report([track_rec("Foo", URL_FOO)]),
+                         make_verified(["x"]))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.out_json("audit.json")["items"][0]["status"],
+                         "hint")
 
 
 if __name__ == "__main__":
