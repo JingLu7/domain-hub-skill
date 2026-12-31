@@ -3,7 +3,8 @@
 #
 # 子命令:
 #   prepare.sh web2rss                 拉取 JingLu7/web2rss 固定 commit dd11f9f 干净归档并解包
-#   prepare.sh we-mp-rss               拉取 JingLu7/we-mp-rss 固定 commit 5011c08b 干净归档并解包(只读核查用)
+#   prepare.sh we-mp-rss               拉取 JingLu7/we-mp-rss 固定 commit 5011c08b 干净归档并解包
+#                                      (默认部署=从该 fork 构建,上下文就绪;上游镜像为备选)
 #   prepare.sh secrets                 生成 deploy/sources/.env(随机 secret;已存在则不覆盖)
 #   prepare.sh authorize-we-mp-rss     交互确认后写入授权标记(未确认不写,we-mp-rss 拒启)
 #   prepare.sh revoke-we-mp-rss        删除授权标记(we-mp-rss 恢复拒启)
@@ -83,7 +84,14 @@ cmd_wemp() {
   archive="$(fetch_archive "$WEMP_REPO" "$WEMP_COMMIT" "$WEMP_SHA256" wemp-5011c08)"
   extract_archive "$archive" "$CACHE/wemp-5011c08" \
     "we-mp-rss-$WEMP_COMMIT"
-  log "we-mp-rss fork 源码(只读核查用)就绪。部署使用上游镜像 ghcr.io/rachelos/we-mp-rss:1.4.5。"
+  # fork 自带 Dockerfile(真实构建依赖:base-full 基础镜像+install.sh+requirements.txt+
+  # playwright 浏览器),构建上下文即解出的源码树,项目侧不再另造 Dockerfile。
+  local srcdir="$CACHE/wemp-5011c08/we-mp-rss-$WEMP_COMMIT"
+  [ -f "$srcdir/Dockerfile" ] || die "归档内缺 Dockerfile(fork 结构异常)"
+  log "we-mp-rss fork 源码+自带 Dockerfile 就绪(默认部署=从 fork 构建)。"
+  log "构建: cd we-mp-rss && docker compose --profile wemp build(需先拉基础镜像 ghcr.io/rachelos/base-full:latest,"
+  log "      GitHub/ghcr 直连不畅时按 README「代理」节临时处理,勿改全局代理)。"
+  log "备选(仅 fork 构建不可行时): docker compose --profile wemp-upstream up -d 用上游镜像 ghcr.io/rachelos/we-mp-rss:1.4.5。"
 }
 
 cmd_secrets() {

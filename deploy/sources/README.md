@@ -33,13 +33,19 @@ deploy/sources/
 | 项目 | 仓库 | commit | 日期 | 来源 |
 |---|---|---|---|---|
 | web2rss | JingLu7/web2rss | `dd11f9f9f68b7cd0412b46283d26f7778bf0ee02` | 2026-12-28 | codeload 干净归档(sha256 见 prepare.sh) |
-| we-mp-rss | JingLu7/we-mp-rss | `5011c08b7c7e038d0fd3fb244ecaf3dede983bdf` | 2026-12-21 | codeload 干净归档(只读核查用) |
+| we-mp-rss | JingLu7/we-mp-rss | `5011c08b7c7e038d0fd3fb244ecaf3dede983bdf` | 2026-12-21 | codeload 干净归档(默认部署构建源) |
 
-we-mp-rss **部署用镜像**取上游 `ghcr.io/rachelos/we-mp-rss:1.4.5`(固定 tag,
-已核实 ghcr 存在 `latest/1.3.8/1.4.5/beta`)。JingLu7 fork 本身**未在 ghcr 发布
-镜像**,其仓库 compose 引用的是上游 `:latest`;为可复现这里钉 `1.4.5`。
-fork commit `5011c08b` 的 Dockerfile/compose/入口/依赖已只读核对,与上游
-`1.4.5` 的差异见「真实限制」。
+we-mp-rss **默认部署 = 从 JingLu7 fork 固定 commit `5011c08b` 构建**(2026-12-31
+修订):fork 自带 Dockerfile,按其真实构建依赖构建——基础镜像
+`ghcr.io/rachelos/base-full:latest`(浮动 tag,未钉 digest)+ `install.sh` 建
+venv、pip 清华源装 `requirements.txt`、playwright webkit/chromium 浏览器;
+构建上下文 = `prepare.sh we-mp-rss` 解出的 `.cache/` 源码树,项目侧不另造
+Dockerfile。构建产物 tag `we-mp-rss-sources:5011c08`。
+**备选**:上游镜像 `ghcr.io/rachelos/we-mp-rss:1.4.5`(固定 tag,已核实 ghcr
+存在 `latest/1.3.8/1.4.5/beta`),仅当 fork 构建不可行(基础镜像拉不到/构建
+失败)且接受"非 fork 代码"时,用 `--profile wemp-upstream` 显式启用;两个
+profile 互斥,勿同时 up。fork commit `5011c08b` 的 Dockerfile/compose/入口/
+依赖已只读核对,与上游 `1.4.5` 的差异见「真实限制」。
 
 ---
 
@@ -53,7 +59,7 @@ fork commit `5011c08b` 的 Dockerfile/compose/入口/依赖已只读核对,与�
 # 拉取 web2rss 固定 commit 干净归档 + 解包 + 复制 Dockerfile 进构建上下文
 ./prepare.sh web2rss
 
-# 拉取 we-mp-rss fork 固定 commit 干净归档(只读核查用,部署用上游镜像)
+# 拉取 we-mp-rss fork 固定 commit 干净归档并解包(默认部署=从 fork 构建,上下文就绪)
 ./prepare.sh we-mp-rss
 
 # 生成随机 secret 与管理员密码到 .env(已存在则拒绝覆盖)
@@ -101,10 +107,14 @@ docker compose --profile worker up -d              # 只起 worker
 docker compose --profile api --profile worker up -d  # 双进程(等价上游 start:all)
 docker compose ps / logs -f / down
 
-# ── we-mp-rss ──
+# ── we-mp-rss(默认:JingLu7 fork 固定版本构建)──
 cd ../we-mp-rss
+docker compose --profile wemp build                # 首次:从 fork 归档构建(需拉基础镜像,见下「代理」)
 docker compose --profile wemp up -d                # 需先有 .authorized
 docker compose ps / logs -f / down
+
+# ── we-mp-rss(备选:上游镜像,仅 fork 构建不可行时显式启用;与 wemp 互斥)──
+docker compose --profile wemp-upstream up -d
 ```
 
 ### 5. 静态自检(不拉镜像、不跑服务)
@@ -193,6 +203,21 @@ cd deploy/sources
 
 ---
 
+## 代理(GitHub/ghcr 直连不畅时,仅临时、仅公开依赖)
+
+本目录的公开依赖下载只有两类:codeload 干净归档(prepare.sh)与 Docker 基础/
+镜像拉取(base-full、上游 we-mp-rss 镜像等)。直连不畅时:
+
+1. 先验证本机代理可用:`curl -x http://192.168.150.42:7897 -sI https://github.com`
+   (有 HTTP 响应头即通;不通则换其他可用代理或换网络,勿硬试)。
+2. 可用则**仅对这一条下载命令**临时注入,用完即弃:
+   `https_proxy=http://192.168.150.42:7897 http_proxy=http://192.168.150.42:7897 ./prepare.sh we-mp-rss`
+   Docker 拉取同理:`https_proxy=... docker compose --profile wemp build`。
+3. **不改全局代理**:不写 `~/.bashrc`、不改 docker daemon 配置、不写进任何
+   compose/.env 文件;实例容器内采集默认直连信源域名,不走代理。
+4. 下载落点纪律:一切缓存进 `.cache/`(已 gitignore);动手前 `df -h /` 确认
+   系统盘余量,大下载(基础镜像+浏览器)放 `/data` 下目录或确认根分区放得下。
+
 ## 真实限制(未经实跑验证的部分,如实列出)
 
 1. **未构建、未运行**:本目录交付时未拉取任何大镜像、未 `docker compose up`、
@@ -212,9 +237,13 @@ cd deploy/sources
    容器部署只保证 **refresh 轨(纯 TS 抓取脚本)** 可用;agent 轨(生成/维护/
    核验)与需渲染的站点,须要么在镜像内补 chromium+bsk 依赖(未做、未验证),
    要么回到宿主环境跑。勿把「compose 能起」当成「全功能可用」。
-5. **we-mp-rss 镜像为上游 `rachelos/we-mp-rss:1.4.5`**,非 JingLu7 fork 构建。
-   fork commit `5011c08b` 与上游 tag 的具体代码差异未逐行 diff(只读核对了
-   Dockerfile/compose/入口/依赖清单);若 fork 有上游没有的修复,本适配不含。
+5. **we-mp-rss 默认从 JingLu7 fork 固定版本构建**,但**未实际构建过**(本目录
+   交付全程零镜像拉取零构建):fork Dockerfile 的 `FROM ghcr.io/rachelos/base-full:latest`
+   是浮动 tag(非钉死 digest),构建可复现性受上游基础镜像更新影响;构建需拉
+   base-full 基础镜像 + pip 清华源装依赖 + playwright 下载浏览器,耗时较长。
+   fork commit `5011c08b` 与上游 tag `1.4.5` 的具体代码差异未逐行 diff(只读核对了
+   Dockerfile/compose/入口/依赖清单)。备选 `--profile wemp-upstream` 用上游固定
+   tag 镜像,代码非 fork 版。
 6. **we-mp-rss 内置 redis server 已关**(`REDIS_SERVER_ENABLED=False`),token
    缓存走进程内;外置 Redis/MySQL/级联同步均不在本 profile 范围。
 7. **资源限制为保守估值**:web2rss api 1CPU/512M、worker 2CPU/1G;we-mp-rss

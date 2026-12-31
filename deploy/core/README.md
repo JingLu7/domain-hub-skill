@@ -27,8 +27,23 @@
 - **模型调用默认全关**：`MODEL_CALLS_ENABLED=false` 时 `chatJson` 抛 `ModelUnavailableError`
   （failureKind="off"），分析任务按退避等待、不外呼、不计费；采集排程在 `COLLECT_ENABLED=false`
   时完全不注册。飞书/钉钉推送、IndexNow、百度推送、备份、告警外发全部默认关闭。
-- 数据库 schema：`analyses.origin` 允许 `'rule'`（0001_core.sql），人工整理走这条真实路径，
-  不伪造模型输出；`editorial_overrides` 是官方的人工修正表，发布管线原生读取。
+- 数据库 schema：`analyses.origin` 允许 `'rule'`（0001_core.sql），整理走这条真实路径，
+  不伪造模型输出；`editorial_overrides` 是官方的编辑修正表，发布管线原生读取。
+
+## 冷启动、镜像缓存与代理（换机器/首次运行时）
+
+- **镜像缓存优先**：`new-instance.sh`/`up.sh` 默认只用本机已缓存的 `aihot-app:latest`，
+  不拉取不构建（内存紧张宿主的默认路径）。新机器没有缓存时先 `build-image.sh`
+  从干净 `git archive` 固定版本重建（需 Node 与 npm 源；国内可
+  `--npm-registry https://registry.npmmirror.com`）；构建占内存，先跑通再重建。
+- **db/nginx 镜像**：实例还需 `postgres:17-alpine` 与 `nginx:1.29-alpine`
+  （compose 可用 `NGINX_IMAGE` 环境变量改指本机已有等价镜像）；都缺失时才拉取。
+- **代理纪律**：GitHub 直连不畅时先验证 `192.168.150.42:7897`
+  （`curl -x http://192.168.150.42:7897 -sI https://github.com`），可用则**仅对
+  公开依赖下载**临时注入（`https_proxy=... <单条命令>` 或 curl `--proxy`），
+  **不改全局代理、不写进任何 env/compose 文件**。实例容器内采集默认直连信源
+  域名，不走代理。
+- **下载落点**：一切下载/缓存放 `/data` 下目录；动手前 `df -h /` 确认系统盘余量。
 
 ## 命令
 
@@ -51,8 +66,11 @@ scripts/collect-now.sh --name mysite rss-example     # 指定信源
 # 4. 查看已采集、尚未公开的真实文章（只读，给执行 Agent 读原文用）
 scripts/list-unread.sh --name mysite --limit 50
 
-# 5. 人工整理上架（执行 Agent 依据真实原文手工编辑标题/摘要/理由，走官方发布管线）
+# 5. 整理上架（执行 Agent 依据真实原文编辑标题/摘要/理由，走官方发布管线）
 scripts/curate.sh --name mysite --curation curated.json
+#    整理脚本被复制进容器 /app/apps/api/ 执行（workspace 内 @aihot/* 才能解析；
+#    /tmp 下执行会 ERR_MODULE_NOT_FOUND，2026-12-31 已修），文件名带 PID 唯一化，
+#    EXIT trap 无论成败都清理容器内两个临时文件。
 
 # 6. 验证公共面（HTTP + 数据库门槛计数对照 + LAN 网关隔离检查）
 scripts/verify-site.sh --name mysite
@@ -104,20 +122,23 @@ deploy/core/build-image.sh --rev a040b22 --tag aihot-app:hub-mvp
 participation_mode ∈ editorial/hot_signal/isolated。setup 容器把这份文件只读挂到
 `/app/industry/sources.json`，`scripts/seed.ts` 只增不改（重跑安全）。
 
-**--curation**（人工整理文件；`scripts/curate.sh` 的输入）：
+**--curation**（整理文件；`scripts/curate.sh` 的输入；actor 写实际执行者）：
 
 ```json
 { "actor": "editor-name",
   "items": [ { "articleId": "…", "url": "…（二选一）",
-      "title": "人工编辑的中文标题", "summary": "人工编辑的摘要",
-      "reason": "人工整理：…（入选必填，说明为什么值得看）",
+      "title": "编辑后的中文标题", "summary": "编辑后的摘要",
+      "reason": "整理：…（入选必填，说明为什么值得看）",
       "category": "ai-models|ai-products|industry|paper|tip|opinion",
       "tags": ["…"], "selected": true, "score": null } ] }
 ```
 
-`score` 默认 null（页面不显示评分，**不造假评分**）；只有整理者明确给出 0–100 的数才写入。
+`score` 默认 null（页面不显示评分，**不造假评分、也不"生成"评分**）；只有整理者明确给出
+0–100 的数才写入。`actor` 写实际执行者（不写 "human-editor" 之类占位）。
 每条整理都会写 `analyses(origin='rule')` + `editorial_overrides` + `audit_log`，
-标记 `human-curated`，审计可查“谁、何时、整理了哪篇、为什么”。
+标记 `human-curated`（记录"非模型生成、由执行方编辑"这一事实；执行 Agent 的编辑
+如实记为执行方编辑，不标成模型分析、也不另造"AI 生成"标记），
+审计可查“谁、何时、整理了哪篇、为什么”。
 
 ## 实际接口与限制
 
@@ -136,13 +157,18 @@ participation_mode ∈ editorial/hot_signal/isolated。setup 容器把这份文�
   - 镜像是 node 直接跑 TS（上游同款），无独立构建步骤；站名/行业词想真正换掉，需要改
     `site/site.ts` 后用 `build-image.sh` 重建（当前实例先用默认 MyHOT 文案 + 独立域名端口运行）。
   - 模型关闭时，采集入库的文章停在“待分析”（processing_state=new，按退避重试但每次都在
-    调用前被拒，零外呼零费用）。公开上架的两条正路：① 人工整理（curate.sh，立即可见）；
+    调用前被拒，零外呼零费用）。公开上架的两条正路：① 整理（curate.sh，立即可见）；
     ② 以后显式打开 `MODEL_CALLS_ENABLED=true` 并配置模型（本部署默认不做）。
   - 采集到的旧文章（发现时间距发布 >48h）按归档处理，不算“今日新闻”；首次导入每信源
     默认最多 30 条（`_aihot.initialBackfillLimit`）。
+  - **发布时间缺失 ≠ 旧闻**：feed 条目无 pubDate（如 GitHub releases.atom）时
+    `published_at` 为 NULL，发布管线按平台规则处理（不进公开时间线、详情页仍可达）——
+    这是“无法判定时间”而非“判定为旧”；不得据此把源判死或把条目当过期丢弃，也不得
+    拿抓取时间冒充发布时间。新鲜/过期由核实方按该源时效语义判定并写明依据，平台
+    不内置统一天数阈值。
   - 降级说明：本部署**保留真实 AIHOT 全栈**（真实前端、真实数据库、真实发布管线），
-    不需要只读降级入口；模型关闭期间“未整理内容”只存在于后台，公开面只显示人工整理过的
-    真实条目，且每条带“人工整理”审计标记。
+    不需要只读降级入口；模型关闭期间“未整理内容”只存在于后台，公开面只显示整理过的
+    真实条目，且每条带“整理”审计标记（记录实际执行者，不标成模型分析）。
 
 ## 验证清单（离线已做 / 上线待做）
 
@@ -160,6 +186,6 @@ participation_mode ∈ editorial/hot_signal/isolated。setup 容器把这份文�
 - [ ] `up.sh` 后 `verify-site.sh`：health/home/all/admin/feed 全 200，LAN 隔离项全过。
 - [ ] `collect-now.sh` 采一个真实公开 RSS → `list-unread.sh` 能看到真实文章。
 - [ ] `curate.sh` 整理 1–3 条 → 首页 `/` 与 `/feed.xml` 出现该条，`/items/<id>` 可点击，
-      原文链接可跳转；后台“内容”页可见“人工整理”原因。
+      原文链接可跳转；后台“内容”页可见“整理”原因。
 - [ ] 重跑 `up.sh`（不 --down）：数据仍在、信源不重复导入、页面正常。
 - [ ] 确认 `aihot`（生产）容器与卷全程未受影响。

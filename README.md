@@ -1,7 +1,7 @@
 # domain-hub-skill
 
 面向 Agent 的领域信息站搭建技能：用户给一句领域口味（如"具身智能"），即可独立完成
-信息源发现 → 核实 → 离线转换 → Docker Compose 独立部署 → 采集 → 人工整理上架 →
+信息源发现 → 核实 → 离线转换 → Docker Compose 独立部署 → 采集 → 整理上架 →
 LAN 只读发布的全闭环。**交付形态是 Docker Compose**：一个实例 = 一个独立站点
 （独立 compose project、独立数据库卷、独立随机密钥），与宿主已有部署零交集。
 
@@ -29,7 +29,7 @@ domain-hub-skill/
 ├── scripts/                     # 实例运营脚本（采集/整理/查看/验证）
 │   ├── collect-now.sh           #   唯一采集入口（只访公开 RSS，零模型外呼）
 │   ├── list-unread.sh           #   列出已采集未公开的真实文章（只读）
-│   ├── curate.sh                #   人工整理上架（官方发布管线，不造假评分）
+│   ├── curate.sh                #   整理上架（官方发布管线，不造假评分）
 │   ├── human-curate.mjs         #   curate.sh 在容器内执行的整理脚本
 │   └── verify-site.sh           #   公共面验证 + LAN 网关隔离检查
 └── skills/
@@ -63,7 +63,7 @@ deploy/core/new-instance.sh --name mysite --domain-config mysite.site.json \
     --sources out-mysite/sources.json --port 3210
 deploy/core/up.sh --name mysite
 
-# 4) 采集 → 人工整理 → 上架 → 验证
+# 4) 采集 → 整理 → 上架 → 验证
 scripts/collect-now.sh --name mysite
 scripts/list-unread.sh --name mysite --limit 50
 #    执行 Agent 依据真实原文编辑 curated.json（不捏造评分），然后：
@@ -77,16 +77,18 @@ deploy/core/up.sh --name mysite --down
 ## 关键设计
 
 - **模型默认全关**：`MODEL_CALLS_ENABLED=false`，分析任务零外呼零费用；公开上架的正路是
-  人工整理（`curate.sh`，走官方发布管线，写 `analyses(origin='rule')` + `editorial_overrides`
+  整理（`curate.sh`，走官方发布管线，写 `analyses(origin='rule')` + `editorial_overrides`
   + 审计），或以后显式打开模型（本部署默认不做）。
 - **LAN 只读发布**：管理后台与写 API 只绑宿主回环；LAN 地址只走 nginx 只读网关
   （仅局域网段、仅 GET/HEAD、仅前台与只读接口；`/admin*`、`/api/admin|auth|ingest*` 403，
   非 GET/HEAD 405）。`verify-site.sh` 实测这些隔离。
 - **无原生 RSS 的站点**：按需路由 `deploy/sources/` 的 web2rss（通用网页→RSS）或
-  we-mp-rss（微信公众号，人工扫码授权门控）；两者默认不启用、不占宿主端口。
+  we-mp-rss（微信公众号，人工扫码授权门控；we-mp-rss 默认从 JingLu7 fork 固定
+  版本构建，上游镜像仅备选）；两者默认不启用、不占宿主端口。
   **Google News 仅可达且明确授权代理时才允许**，默认不接。
-- **证据纪律**：公开面每条都是真实采集文章；人工整理只编辑标题/摘要/理由；
-  无模型不捏造评分（score 保持 NULL）；不声称人工整理是模型做的。
+- **证据纪律**：公开面每条都是真实采集文章；整理只编辑标题/摘要/理由；
+  无模型不捏造评分（score 保持 NULL，也不得"生成"评分）；执行 Agent 的编辑如实记为
+  "执行方编辑"（审计标记记录实际执行者），不标成模型分析、也不另造"AI 生成"标记。
 
 ## 限制（如实）
 
