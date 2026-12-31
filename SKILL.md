@@ -7,20 +7,15 @@ description: 领域信息站搭建与迁移：给一句领域口味或一份已�
 
 主线一句话：**Agent 读用户的原话和目标项目的现场源码，直接动手迁移**。改哪里见下方清单，一切以目标仓库当前版本的实际代码为准，按目标版本调整，不猜、不发明流程。沿用仓库里已有的确定性 RSS 转换脚本（`skills/aihot-migrate/scripts/convert.py`）和 Docker 部署工具（`deploy/core/`、`scripts/`），不新设 JSON 契约、证据文件、强制校验程序。
 
-## 迁移提示词（可直接粘贴给执行 Agent）
+## 从用户的一句话开始
 
-> 把 <目标仓库路径> 迁移成 <站名> 领域信息站。要求：
->
-> 1. 先读目标仓库现场源码和我给的信息源列表，再动手；一切以目标仓库当前版本实际代码为准，照下面的文件清单改，不要凭空发挥。
-> 2. 品牌与侧栏：`site/site.ts` 换成新站名/领域文案；侧栏主体名单、别名与分类在 `industry/taxonomy.ts` 调整。品牌署名不是旧域残留，别误删。
-> 3. 主题：重写 `industry/topics.json`，并用真实采集条目核对与实际主题匹配，不做纯关键词替换。
-> 4. 信息源：上游工具核实过的 RSS 用 `skills/aihot-migrate/scripts/convert.py` 离线转成 sources.json；分档按我的口味与主体证据，不凭平台名义抬档。
-> 5. 筛选：`industry/prompts/` 的预筛/评分/摘要提示词按我的口味改写，写清重要与噪声的正反例；`industry/selection.ts` 门槛沿用，按真实样本校准，不凑数。
-> 6. 个人条款、隐私、上线出刊时间默认不动；全文展示默认关。
-> 7. 模型环境我在 .env 注入 LLM_BASE_URL / LLM_MODEL / LLM_API_KEY（当前默认是局域网 .239 的 Ollama，模型 qwen4-35b-a3b:latest）；注意 compose 相关开关与容器到模型服务的可达性；没有我的额外授权不换模型、不跑批。
-> 8. Docker 独立部署必须用改后的源码重建镜像（deploy/core/build-image.sh）并使用新版本资源，不能只改 title 或复用旧镜像默认文案。
-> 9. 交付验收用浏览器看：左上品牌、侧栏、分类正确，每个主题点进去有对应真实文章；首次真实公开可读、去重后至少 10 篇，目标 20 篇，精选可少，缺口据实说。
-> 10. 禁止模拟成功：采不到、跑不通就如实报告缺口，不编数据、不捏造评分、不把"配置已写入"说成"已运行"。
+你负责执行完整流程。用户只需说明关注领域，可补充偏好、排除项或已有信源。直接使用已有信息，不要求用户复制技术提示词、填写 JSON 或手动执行下面的命令。
+
+1. **确认范围**。保留用户原话。只有歧义会改变信源选择时才追问，允许选择全部。区分不展示与禁止调研，后者也约束上游工具。仅在缺少必要授权或环境信息时请用户补充。
+2. **检查环境**。确认目标 AIHOT 源码和版本、部署权限、Docker Compose、构建依赖、端口与隔离目录。按 [部署说明](deploy/core/README.md) 准备，不覆盖已有站点。
+3. **建立订阅**。有来源就核实，缺少时用 [domain-scout-skill](https://github.com/JingLu7/domain-scout-skill) 或直接调研公开来源。无原生 RSS 时按[信源接入说明](deploy/sources/README.md)选用 web2rss 或 we-mp-rss，扫码由用户完成。Google News 仅在获准代理可用时接入。按[输入说明](skills/aihot-migrate/references/input-contract.md)自行整理同批报告和核实结果。暂无可用来源时继续调研和准备，不导入空包。
+4. **迁移并部署**。按下表和[迁移 Skill](skills/aihot-migrate/SKILL.md)核对目标源码，结合偏好和来源证据分档。使用修改后的源码重建镜像并更新前端资源版本。检查浏览器加载脚本后的实际品牌，避免缓存恢复旧站名。
+5. **交付**。按下文核对真实内容。返回访问地址、有效来源、去重可读篇数、自动更新和模型调用的实际状态及缺口。默认模型关闭时由执行 Agent 按原文整理，注明实际编辑方式，保留空评分。未授权不启用模型或外发。
 
 ## 迁移要改什么（照目标仓库实际代码核对后动手）
 
@@ -36,7 +31,7 @@ description: 领域信息站搭建与迁移：给一句领域口味或一份已�
 
 信息源上游：上游工具（如 domain-scout）核实的 RSS，或用户直接给的源列表；核实 = 实抓首样 + 可达性 + 时间，未实测不标"已核实"。
 
-## 操作说明（命令在仓库根执行）
+## Agent 执行参考（在仓库根目录运行，先替换占位符）
 
 ```bash
 # 1) 离线转换（不联网）：report + verified → sources.json（仅当有合格源）
@@ -57,13 +52,13 @@ scripts/collect-now.sh --name <名>
 scripts/list-unread.sh --name <名> --limit 50
 scripts/curate.sh --name <名> --curation curated.json
 
-# 6) 验证 + 浏览器人工核对交付项
+# 6) 验证 + 由 Agent 在浏览器核对交付项
 scripts/verify-site.sh --name <名>
 ```
 
 ## 模型环境
 
-LLM_BASE_URL / LLM_MODEL / LLM_API_KEY 由用户注入实例 `.env`，文档与仓库不写真实地址与密钥。当前默认环境：局域网 .239 机器的 Ollama，模型 qwen4-35b-a3b:latest。注意：
+LLM_BASE_URL / LLM_MODEL / LLM_API_KEY 由用户注入实例 `.env`，文档与仓库不写真实地址与密钥。项目内已授权环境可使用 239 的 Ollama（qwen4-35b-a3b:latest），其他环境按用户提供的配置执行。注意：
 
 - 核对 compose 里模型相关开关与实际调用路径；模型未启用时公开面不依赖模型也能运行。
 - 容器要能到达模型服务：容器内的回环地址不是宿主，按 compose 网络配置核对可达性后再启用。
