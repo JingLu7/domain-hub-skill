@@ -1,104 +1,45 @@
 # domain-hub-skill
 
-面向 Agent 的领域信息站搭建技能：用户给一句领域口味（如"具身智能"），即可独立完成
-信息源发现 → 核实 → 离线转换 → Docker Compose 独立部署 → 采集 → 整理上架 →
-LAN 只读发布的全闭环。**交付形态是 Docker Compose**：一个实例 = 一个独立站点
-（独立 compose project、独立数据库卷、独立随机密钥），与宿主已有部署零交集。
+告诉 Agent 你关注的领域、想看什么、想排除什么。它会寻找并核实信源，按你的偏好调整 AIHOT 的筛选规则和主题，使用 Docker 搭建独立的信息站。
 
-执行入口见根 [SKILL.md](SKILL.md)（标准 skill frontmatter，面向全新 Agent）。
+## 快速开始
 
-## 目录
+安装后，直接对 Agent 说：
 
-```
-domain-hub-skill/
-├── SKILL.md                     # 技能入口：frontmatter + 全流程（领域口味 → 部署闭环）
-├── README.md                    # 本文件
-├── .gitignore
-├── deploy/
-│   ├── core/                    # 核心 A：独立 AIHOT 领域站部署（Docker Compose）
-│   │   ├── README.md            #   前置事实、命令、接口与限制、验证清单
-│   │   ├── new-instance.sh      #   新建实例（web 只绑回环 + LAN 只读网关）
-│   │   ├── up.sh                #   启动/停止（重跑不清库）
-│   │   ├── build-image.sh       #   可选：从干净固定版本重建镜像
-│   │   └── gateway.conf.template#   LAN 只读网关 nginx 配置模板
-│   └── sources/                 # 可选 B：web2rss / we-mp-rss 适配（默认不启用）
-│       ├── README.md            #   固定版本、命令、接口、真实限制
-│       ├── prepare.sh           #   下载/校验/配置/授权门控（不启动服务）
-│       ├── web2rss/             #   通用网页→RSS（无原生 RSS 的站点按需路由）
-│       └── we-mp-rss/           #   微信公众号 RSS（人工扫码授权门控）
-├── scripts/                     # 实例运营脚本（采集/整理/查看/验证）
-│   ├── collect-now.sh           #   唯一采集入口（只访公开 RSS，零模型外呼）
-│   ├── list-unread.sh           #   列出已采集未公开的真实文章（只读）
-│   ├── curate.sh                #   整理上架（官方发布管线，不造假评分）
-│   ├── human-curate.mjs         #   curate.sh 在容器内执行的整理脚本
-│   └── verify-site.sh           #   公共面验证 + LAN 网关隔离检查
-└── skills/
-    └── aihot-migrate/           # 迁移子技能：源→站点的确定性离线转换
-        ├── SKILL.md
-        ├── references/input-contract.md
-        ├── scripts/convert.py / check_consistency.py
-        ├── tests/               #   79 例离线回归
-        └── examples/            #   合成可复跑样例（纯虚构）
-```
+> 用 domain-hub-skill 帮我搭一个机器人资讯站，叫「机器人前沿」。我想看具身智能、开源项目、论文和工程实践，尤其关注有代码或实测数据的内容。排除招聘和融资消息。部署到我的服务器，完成后把访问地址发给我。
 
-## 快速开始（最少命令）
+只有领域名也可以。比如「帮我建一个空调资讯站」。如果家用选购和工业制冷会导向不同的信源，Agent 会先确认你的关注范围。已有常读的网站或公众号，可以一起告诉它。
 
-```bash
-# 0) 离线回归与合成样例（不触网，先确认环境）
-python3 -B -m unittest discover -s skills/aihot-migrate/tests
-python3 skills/aihot-migrate/scripts/convert.py \
-    skills/aihot-migrate/examples/report.demo.json \
-    skills/aihot-migrate/examples/verified.demo.json --out /tmp/demo-out
+**你无需手动运行部署命令或准备配置文件。** Agent 会检查环境，遇到部署授权、账号扫码或模型接入等需要你参与的步骤时再说明。
 
-# 1) 信息源发现：调用通用 domain-scout-skill（GitHub JingLu7/domain-scout-skill 固定 commit
-#    干净归档，或宿主已安装副本；缺位时按 SKILL.md 手工通道）
-#    产出 report.json；再按 input-contract.md 准备同批 verified.json。
+## 安装
 
-# 2) 离线转换（不联网）
-python3 skills/aihot-migrate/scripts/convert.py report.json verified.json --out out-mysite
-#    → out-mysite/sources.json（仅当有合格源）+ audit.json
+1. 下载 [hub/mvp 分支 ZIP](https://github.com/JingLu7/domain-hub-skill/archive/refs/heads/hub/mvp.zip) 并解压。保留整个目录，脚本和部署模板也在里面。
+2. 如果 Agent 支持从本地目录加载 Skill，选择包含根级 `SKILL.md` 的目录。也可以直接用能读写文件和执行命令的 Agent 打开该目录，告诉它「请先阅读根目录的 SKILL.md」，再给出上面的建站需求。
+3. 让 Agent 能访问目标部署环境。部署需要 Docker Compose、Bash、Python 3 和可访问的信源。Agent 会核对 AIHOT 源码、构建依赖和可用端口。
 
-# 3) 部署（Docker Compose 独立实例；web 只绑 127.0.0.1，LAN 只读网关另绑 LAN 地址）
-deploy/core/new-instance.sh --name mysite --domain-config mysite.site.json \
-    --sources out-mysite/sources.json --port 3210
-deploy/core/up.sh --name mysite
+## 建好后能看到什么
 
-# 4) 采集 → 整理 → 上架 → 验证
-scripts/collect-now.sh --name mysite
-scripts/list-unread.sh --name mysite --limit 50
-#    执行 Agent 依据真实原文编辑 curated.json（不捏造评分），然后：
-scripts/curate.sh --name mysite --curation curated.json
-scripts/verify-site.sh --name mysite
+- **精选和全部动态**。首次展示目标为 20 篇，两个列表合计至少 10 篇不同的真实文章。精选可以更少，数量不足会说明原因。
+- **领域主题**。例如机器人站可按 ROS、运动控制、具身智能浏览，点进主题查看匹配的文章。
+- **交付说明**。Agent 返回访问地址、已接入的信源、可读文章数量，以及自动更新和模型评分的实际启用情况。
 
-# 停止（数据卷保留）
-deploy/core/up.sh --name mysite --down
-```
+## 模型与访问权限
 
-## 关键设计
+站点默认关闭自动模型调用。首批文章可由 Agent 根据原文整理。需要自动分析时，告诉 Agent 你授权使用的模型服务，例如本地 Ollama。密钥通过部署环境提供，请勿粘贴到对话或提交到仓库。
 
-- **模型默认全关**：`MODEL_CALLS_ENABLED=false`，分析任务零外呼零费用；公开上架的正路是
-  整理（`curate.sh`，走官方发布管线，写 `analyses(origin='rule')` + `editorial_overrides`
-  + 审计），或以后显式打开模型（本部署默认不做）。
-- **LAN 只读发布**：管理后台与写 API 只绑宿主回环；LAN 地址只走 nginx 只读网关
-  （仅局域网段、仅 GET/HEAD、仅前台与只读接口；`/admin*`、`/api/admin|auth|ingest*` 403，
-  非 GET/HEAD 405）。`verify-site.sh` 实测这些隔离。
-- **无原生 RSS 的站点**：按需路由 `deploy/sources/` 的 web2rss（通用网页→RSS）或
-  we-mp-rss（微信公众号，人工扫码授权门控；we-mp-rss 默认从 JingLu7 fork 固定
-  版本构建，上游镜像仅备选）；两者默认不启用、不占宿主端口。
-  **Google News 仅可达且明确授权代理时才允许**，默认不接。
-- **证据纪律**：公开面每条都是真实采集文章；整理只编辑标题/摘要/理由；
-  无模型不捏造评分（score 保持 NULL，也不得"生成"评分）；执行 Agent 的编辑如实记为
-  "执行方编辑"（审计标记记录实际执行者），不标成模型分析、也不另造"AI 生成"标记。
+每个站点使用独立的 Docker Compose 项目和数据卷。局域网访问只开放只读页面和接口，管理功能保留在部署主机。公众号接入需要本人授权。
 
-## 限制（如实）
+## 工作方式
 
-- 交付时未启动真实站点：compose 语法、镜像入口、离线回归、网关隔离行为（mock 上游实测）
-  已验证；真实采集/上架/验证全链路属上线待做（清单见 `deploy/core/README.md`）。
-- `convert.py` 只处理 rss 源离线预览；站名/行业词真正替换需改 `site/site.ts` 重建镜像。
-- 兼容性以目标仓库实际代码为准；未在真实目标站点上执行过端到端迁移。
+| 环节 | 由 Agent 调用的工具 |
+| --- | --- |
+| 发现信源 | [domain-scout-skill](https://github.com/JingLu7/domain-scout-skill) 或你提供的来源 |
+| 建立订阅 | 优先使用原生 RSS，按需使用 [web2rss](https://github.com/JingLu7/web2rss) 和 [we-mp-rss](https://github.com/JingLu7/we-mp-rss) |
+| 迁移与部署 | [迁移 Skill](skills/aihot-migrate/SKILL.md) 转换已核实的订阅，Agent 按偏好修改 [AIHOT](https://github.com/JingLu7/AIHOT) 并部署 |
 
-## 上游与关联仓库（均为独立仓库，本仓库不绑定其分支）
+**当前进展**　机器人示例站经现场调整后展示了 17 篇文章。新版 Skill 尚未独立从零复验，示例结果不能保证其他领域的覆盖率或持续更新效果。
 
-- 信息源发现：[JingLu7/domain-scout-skill](https://github.com/JingLu7/domain-scout-skill)
-- 抓取适配：[JingLu7/web2rss](https://github.com/JingLu7/web2rss)、[JingLu7/we-mp-rss](https://github.com/JingLu7/we-mp-rss)
-- 下游目标：[JingLu7/AIHOT](https://github.com/JingLu7/AIHOT)
+## 开发者参考
+
+[Agent 执行指南](SKILL.md) · [Docker 部署](deploy/core/README.md) · [可选信源服务](deploy/sources/README.md) · [转换输入说明](skills/aihot-migrate/references/input-contract.md)
