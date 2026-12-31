@@ -1,0 +1,112 @@
+# web2rss 可选 profile —— 默认不启用,不占宿主端口。
+# 启用前必须先跑 deploy/sources/prepare.sh web2rss(下载固定 commit 干净归档并解到 .cache/)。
+#
+# 与独立 AIHOT 实例互通:把本网络 external 名指向同一宿主自定义网络(README「互通」节)。
+#
+# 服务分两个 profile:
+#   api     —— Fastify HTTP 服务(:8188,容器内),/api/health 健康检查
+#   worker  —— 队列/调度/心跳(与 api 共享同一 SQLite 库与 sites 目录)
+# 单独起:docker compose --profile api up -d / --profile worker up -d
+# 双进程(等价上游 start:all):docker compose --profile api --profile worker up -d
+
+name: web2rss-sources
+
+# 构建上下文 = prepare.sh 解出的固定版本源码树(仓内 .cache/,已 gitignore)。
+# Dockerfile 由 prepare.sh 复制进上下文根(可移植:不依赖相对仓外路径)。
+x-web2rss-build: &web2rss-build
+  context: ../.cache/web2rss-dd11f9f/web2rss-dd11f9f9f68b7cd0412b46283d26f7778bf0ee02
+  dockerfile: Dockerfile
+
+x-web2rss-env: &web2rss-env
+  # 数据库:两进程必须指同一文件(命名卷 web2rss-data 内)
+  W2RSS_DB_FILE: /app/data/web2rss.db
+  W2RSS_SITES_DIR: /app/sites
+  W2RSS_LOGS_DIR: /app/data/logs
+  # 监听:仅容器内,宿主不发布端口(局域网需要时见 README「端口」)
+  W2RSS_HOST: 0.0.0.0
+  W2RSS_PORT: "8188"
+  # SSRF 防护默认关放行;订阅私网源须显式开(仅内网可信环境)
+  # W2RSS_ALLOW_PRIVATE: "1"
+  # agent 轨外部依赖(容器内无 dsh/ollama;不设则 agent 任务失败、refresh 仍可用)
+  # W2RSS_DSH_BIN: /path/to/dsh-cli.js        # 须容器内可见的路径
+  # OLLAMA_URL: http://172.17.0.1:11434       # 指向宿主 ollama(默认 127.0.0.1 容器内不可达)
+  # W2RSS_NOTIFY_WEBHOOK: ""                  # 告警推送,默认空=只落库+首页红点
+
+services:
+  api:
+    profiles: ["api"]
+    build: *web2rss-build
+    image: web2rss-sources:dd11f9f
+    container_name: web2rss-api
+    restart: unless-stopped
+    # .env 可选:prepare.sh 生成的是纯注释占位(无真实凭据),缺失也能起。
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      <<: *web2rss-env
+    volumes:
+      - web2rss-data:/app/data
+      - web2rss-sites:/app/sites
+    # 默认不发布宿主端口。仅局域网只读前台需要时,取消注释(仅回环或内网段,勿 0.0.0.0):
+    # ports:
+    #   - "127.0.0.1:8188:8188"
+    networks:
+      - web2rss-net
+      - aihot-net
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8188/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.0"
+          memory: 512M
+    security_opt:
+      - no-new-privileges:true
+
+  worker:
+    profiles: ["worker"]
+    build: *web2rss-build
+    image: web2rss-sources:dd11f9f
+    container_name: web2rss-worker
+    restart: unless-stopped
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      <<: *web2rss-env
+      W2RSS_LAUNCHED_BY: compose-worker
+    command: ["./node_modules/.bin/tsx", "src/worker.ts"]
+    volumes:
+      - web2rss-data:/app/data
+      - web2rss-sites:/app/sites
+    depends_on:
+      api:
+        condition: service_started
+    networks:
+      - web2rss-net
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  web2rss-data:
+  web2rss-sites:
+
+networks:
+  web2rss-net:
+    driver: bridge
+  # 与独立 AIHOT 实例互通的桥:默认 internal=false 以便出网;
+  # 若 AIHOT 在同一宿主自定义网络,把 external 打开并改 name(README「互通」)。
+  aihot-net:
+    external: false
+    # external: true
+    # name: aihot-net

@@ -1,0 +1,104 @@
+# we-mp-rss（微信公众号 RSS）可选 profile —— 默认不启用,不占宿主端口。
+#
+# ── 授权门控(必读)──────────────────────────────────────────────────────────
+# 本服务启动前需要用户明确授权,未授权不得启动。两道门:
+#   1. profile 门: 不加 --profile wemp 时本文件所有服务都不存在,compose up 无效果。
+#   2. 授权文件门: 启动脚本要求 deploy/sources/we-mp-rss/.authorized 存在;
+#      prepare.sh authorize-we-mp-rss 会在你交互确认后写入该文件(记录授权时间)。
+#      compose 内 wemp 服务的 entrypoint 会检查该文件,缺失即拒绝启动。
+# 登录步骤(授权后首次启动,见 README「we-mp-rss 登录」):
+#   a. 浏览器打开 http://127.0.0.1:<宿主端口>/ 进入管理界面
+#   b. 用 .env 里的 WEMP_USERNAME / WEMP_PASSWORD 登录(init 时创建的管理员)
+#   c. 在「授权」页用微信扫码完成公众号采集授权(扫码前服务只能看界面,不能抓内容)
+# ─────────────────────────────────────────────────────────────────────────
+#
+# 镜像来源:上游 rachelos/we-mp-rss 固定版本 1.4.5(ghcr.io 有 tag 列表已核实)。
+# JingLu7 fork 本身未在 ghcr 发布镜像,其 compose 引用 ghcr.io/rachelos/we-mp-rss:latest;
+# 为可复现这里钉 1.4.5。fork commit 5011c08b 的配置/依赖已只读核对(README 有差异说明)。
+#
+# 数据库:sqlite(单文件,默认),无需外部 MySQL/Redis。
+#   - 内置 redis server 关闭(REDIS_SERVER_ENABLED=False),token 缓存走进程内;
+#     如需外置 Redis 再单独加服务,不在本 profile 范围。
+# 持久化:命名卷 wemp-data 挂 /app/data(库文件+weread profile+微信读书 lic)。
+# 默认不发布宿主端口;局域网只读前台需要时按 README「端口」取消注释。
+
+name: we-mp-rss-sources
+
+services:
+  wemp:
+    profiles: ["wemp"]
+    image: ghcr.io/rachelos/we-mp-rss:1.4.5
+    container_name: we-mp-rss
+    restart: unless-stopped
+    env_file:
+      - path: ../.env
+        required: false
+    environment:
+      # ── 数据库(sqlite 单文件,落命名卷)──
+      DB: sqlite:////app/data/we_mp_rss.db
+      # ── 安全密钥:JWT 签名。prepare.sh 生成随机值写 .env;这里兜底空值拒启 ──
+      SECRET_KEY: ${WEMP_SECRET_KEY:?WEMP_SECRET_KEY missing — run prepare.sh first}
+      # ── 管理员账号:首次 init 创建;改密码须先删卷或改库,勿明文进版本库 ──
+      USERNAME: ${WEMP_USERNAME:-admin}
+      PASSWORD: ${WEMP_PASSWORD:?WEMP_PASSWORD missing — run prepare.sh first}
+      # ── 关闭内置 redis server(token 走进程内);外置 Redis 不在本 profile ──
+      REDIS_SERVER_ENABLED: "False"
+      REDIS_URL: ""
+      # ── 关闭级联同步(单实例,不连父节点)──
+      CASCADE_ENABLED: "False"
+      # ── 首次启动建表+建用户(init 幂等:已存在用户只提权不重建)──
+      # 上游 start.sh 以 INSTALL=True 环境跑 install.sh;这里沿用镜像默认行为,
+      # 数据库初始化由 init_sys 在首启完成(DB 为空时建表)。
+      # ── 其它 ──
+      TZ: Asia/Shanghai
+      HEADLESS: "true"
+    volumes:
+      - wemp-data:/app/data
+      # 授权门控:授权标记文件只读挂进容器;缺失时 entrypoint 拒绝启动。
+      # 注意:docker 对「源不存在的 bind mount 文件」会挂成目录,故 entrypoint
+      # 用 -f 判定(目录也不满足 -f),依然拒启;授权后请先跑 prepare.sh
+      # authorize-we-mp-rss 生成真实文件再 up,避免歧义。
+      - ../we-mp-rss/.authorized:/run/authorized/.authorized:ro
+    # 授权门控:entrypoint 前检查授权标记。镜像 CMD 是 /app/start.sh;
+    # 用 bash -c 包裹一层做门控,不改镜像。
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        if [ ! -f /run/authorized/.authorized ]; then
+          echo "REFUSED: we-mp-rss not authorized. Run 'prepare.sh authorize-we-mp-rss' after explicit user confirmation." >&2
+          exit 78
+        fi
+        exec /app/start.sh
+    # 默认不发布宿主端口。仅局域网只读前台需要时取消注释(勿 0.0.0.0 裸奔):
+    # ports:
+    #   - "127.0.0.1:8001:8001"
+    networks:
+      - wemp-net
+      - aihot-net
+    healthcheck:
+      # 基础镜像自带 python3.13(无 curl);探测 /api/docs(FastAPI 文档,无需登录)。
+      test: ["CMD-SHELL", "python3 -c \"import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8001/api/docs',timeout=4).status==200 else 1)\""]
+      interval: 30s
+      timeout: 8s
+      retries: 3
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          cpus: "1.5"
+          memory: 1536M
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  wemp-data:
+
+networks:
+  wemp-net:
+    driver: bridge
+  # 与独立 AIHOT 实例互通:同 web2rss 的 aihot-net 说明(README「互通」)。
+  aihot-net:
+    external: false
+    # external: true
+    # name: aihot-net

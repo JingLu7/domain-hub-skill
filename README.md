@@ -1,77 +1,102 @@
 # domain-hub-skill
 
-面向 Agent 的领域信息平台：自动发现、抓取、聚合领域信息源，并持续构建与维护领域知识库。本仓库以子 Skill 形式承载各环节，逐步拼装成完整的领域信息平台。
+面向 Agent 的领域信息站搭建技能：用户给一句领域口味（如"具身智能"），即可独立完成
+信息源发现 → 核实 → 离线转换 → Docker Compose 独立部署 → 采集 → 人工整理上架 →
+LAN 只读发布的全闭环。**交付形态是 Docker Compose**：一个实例 = 一个独立站点
+（独立 compose project、独立数据库卷、独立随机密钥），与宿主已有部署零交集。
 
-## 当前状态
-
-含一个迁移子 Skill（aihot-migrate）：把已核实的领域信息源确定性地转换为信息聚合站点（AIHOT 系）可导入的离线产物。契约通用——不内置行业标签、板块或站点；标签词表、分档枚举、实体一律取自目标项目现场快照（由执行 Agent 读取写入输入）。兼容性以目标仓库实际代码为准，尚未在真实目标上执行过迁移。
+执行入口见根 [SKILL.md](SKILL.md)（标准 skill frontmatter，面向全新 Agent）。
 
 ## 目录
 
 ```
 domain-hub-skill/
-├── README.md
+├── SKILL.md                     # 技能入口：frontmatter + 全流程（领域口味 → 部署闭环）
+├── README.md                    # 本文件
 ├── .gitignore
+├── deploy/
+│   ├── core/                    # 核心 A：独立 AIHOT 领域站部署（Docker Compose）
+│   │   ├── README.md            #   前置事实、命令、接口与限制、验证清单
+│   │   ├── new-instance.sh      #   新建实例（web 只绑回环 + LAN 只读网关）
+│   │   ├── up.sh                #   启动/停止（重跑不清库）
+│   │   ├── build-image.sh       #   可选：从干净固定版本重建镜像
+│   │   └── gateway.conf.template#   LAN 只读网关 nginx 配置模板
+│   └── sources/                 # 可选 B：web2rss / we-mp-rss 适配（默认不启用）
+│       ├── README.md            #   固定版本、命令、接口、真实限制
+│       ├── prepare.sh           #   下载/校验/配置/授权门控（不启动服务）
+│       ├── web2rss/             #   通用网页→RSS（无原生 RSS 的站点按需路由）
+│       └── we-mp-rss/           #   微信公众号 RSS（人工扫码授权门控）
+├── scripts/                     # 实例运营脚本（采集/整理/查看/验证）
+│   ├── collect-now.sh           #   唯一采集入口（只访公开 RSS，零模型外呼）
+│   ├── list-unread.sh           #   列出已采集未公开的真实文章（只读）
+│   ├── curate.sh                #   人工整理上架（官方发布管线，不造假评分）
+│   ├── human-curate.mjs         #   curate.sh 在容器内执行的整理脚本
+│   └── verify-site.sh           #   公共面验证 + LAN 网关隔离检查
 └── skills/
-    └── aihot-migrate/
-        ├── SKILL.md                  # 迁移执行流程（证据/范围/核查/验收）
-        ├── references/
-        │   └── input-contract.md     # 输入契约与目标快照读取方法
-        ├── scripts/convert.py        # 确定性离线转换（仅标准库，不联网）
-        ├── scripts/check_consistency.py # 离线一致性核验（预期 vs 实际全量回读）
-        ├── tests/test_convert.py     # 离线回归（79 例，正反例覆盖）
-        └── examples/                 # 合成可复跑样例（纯虚构，无真实数据）
-            ├── report.demo.json
-            └── verified.demo.json
+    └── aihot-migrate/           # 迁移子技能：源→站点的确定性离线转换
+        ├── SKILL.md
+        ├── references/input-contract.md
+        ├── scripts/convert.py / check_consistency.py
+        ├── tests/               #   79 例离线回归
+        └── examples/            #   合成可复跑样例（纯虚构）
 ```
 
-## 用法
-
-### 离线回归与样例复跑（不触网）
+## 快速开始（最少命令）
 
 ```bash
-cd skills/aihot-migrate
-python3 -B -m unittest discover -s tests          # 79 tests OK
-python3 scripts/convert.py examples/report.demo.json \
-    examples/verified.demo.json --out /tmp/demo-out   # 重跑产物逐字节一致
+# 0) 离线回归与合成样例（不触网，先确认环境）
+python3 -B -m unittest discover -s skills/aihot-migrate/tests
+python3 skills/aihot-migrate/scripts/convert.py \
+    skills/aihot-migrate/examples/report.demo.json \
+    skills/aihot-migrate/examples/verified.demo.json --out /tmp/demo-out
+
+# 1) 信息源发现：调用通用 domain-scout-skill（GitHub JingLu7/domain-scout-skill 固定 commit
+#    干净归档，或宿主已安装副本；缺位时按 SKILL.md 手工通道）
+#    产出 report.json；再按 input-contract.md 准备同批 verified.json。
+
+# 2) 离线转换（不联网）
+python3 skills/aihot-migrate/scripts/convert.py report.json verified.json --out out-mysite
+#    → out-mysite/sources.json（仅当有合格源）+ audit.json
+
+# 3) 部署（Docker Compose 独立实例；web 只绑 127.0.0.1，LAN 只读网关另绑 LAN 地址）
+deploy/core/new-instance.sh --name mysite --domain-config mysite.site.json \
+    --sources out-mysite/sources.json --port 3210
+deploy/core/up.sh --name mysite
+
+# 4) 采集 → 人工整理 → 上架 → 验证
+scripts/collect-now.sh --name mysite
+scripts/list-unread.sh --name mysite --limit 50
+#    执行 Agent 依据真实原文编辑 curated.json（不捏造评分），然后：
+scripts/curate.sh --name mysite --curation curated.json
+scripts/verify-site.sh --name mysite
+
+# 停止（数据卷保留）
+deploy/core/up.sh --name mysite --down
 ```
 
-### 真实迁移（需目标仓库与用户授权）
+## 关键设计
 
-1. 执行 Agent 读目标仓库现场，按 `references/input-contract.md` 第 4 节生成 `target_snapshot`（信源配置哈希、标签词表、分档枚举、已核实体、存量源）。
-2. 核实方（Agent 或人工）准备 `report.json`（候选，Scout 报告或人工报告均可）与 `verified.json`（同批证据：run_id/domain 一致、范围/禁查/写入授权表态、逐源结构化证据；每条须含 selected/freshness 证据，见 input-contract.md 第 4a 节）。
-3. 运行 `scripts/convert.py` 产出 `sources.json`（仅当有合格源）+ `audit.json`（输入/目标双摘要、逐项去向、存量核对）。
-4. 写入、投递、启用调度均需用户明确授权；无授权只预览。写入前重验快照哈希，写入后回读核对并留恢复路径。
+- **模型默认全关**：`MODEL_CALLS_ENABLED=false`，分析任务零外呼零费用；公开上架的正路是
+  人工整理（`curate.sh`，走官方发布管线，写 `analyses(origin='rule')` + `editorial_overrides`
+  + 审计），或以后显式打开模型（本部署默认不做）。
+- **LAN 只读发布**：管理后台与写 API 只绑宿主回环；LAN 地址只走 nginx 只读网关
+  （仅局域网段、仅 GET/HEAD、仅前台与只读接口；`/admin*`、`/api/admin|auth|ingest*` 403，
+  非 GET/HEAD 405）。`verify-site.sh` 实测这些隔离。
+- **无原生 RSS 的站点**：按需路由 `deploy/sources/` 的 web2rss（通用网页→RSS）或
+  we-mp-rss（微信公众号，人工扫码授权门控）；两者默认不启用、不占宿主端口。
+  **Google News 仅可达且明确授权代理时才允许**，默认不接。
+- **证据纪律**：公开面每条都是真实采集文章；人工整理只编辑标题/摘要/理由；
+  无模型不捏造评分（score 保持 NULL）；不声称人工整理是模型做的。
 
-### 新站/空库导入与一致性核验（可执行交付核对）
+## 限制（如实）
 
-新站只有空库时，**先把样例换成真实源再 seed，禁止先 seed 旧样例**；不得触碰存量。导入后做整库全量回读对比：
+- 交付时未启动真实站点：compose 语法、镜像入口、离线回归、网关隔离行为（mock 上游实测）
+  已验证；真实采集/上架/验证全链路属上线待做（清单见 `deploy/core/README.md`）。
+- `convert.py` 只处理 rss 源离线预览；站名/行业词真正替换需改 `site/site.ts` 重建镜像。
+- 兼容性以目标仓库实际代码为准；未在真实目标站点上执行过端到端迁移。
 
-```bash
-cd skills/aihot-migrate
-# EXPECTED=预期信源集合 {sources:[...]}；ACTUAL=目标库全量回读（seed 后导出）
-python3 scripts/check_consistency.py EXPECTED.json ACTUAL.json
-# 退出码 0=完全一致；1=有差异（逐条打印 MISSING/EXTRA/DIFF）；2=输入错误
-```
+## 上游与关联仓库（均为独立仓库，本仓库不绑定其分支）
 
-核验维度：ID 集合（缺失/多余）、受管字段（enabled/tier/name 等，两边都给出才比，缺失不猜相等）、paused 行不判差异。恢复演练后重跑本脚本，EXPECTED 应等于恢复前快照（终态一致）。
-
-## 限制
-
-- convert.py 只处理 rss 源的离线预览产物；web_list/json_list/公众号等 kind 不在当前范围。
-- 脚本不联网、不读凭据、不推断分档、不内置词表；证据缺失一律待验，不伪造。
-- 程序只做形式校验（格式/枚举/范围/哈希形态），不判断证据真伪；"已核实"由核实方负责（见 references/input-contract.md 第 5 节）。
-- 目标放行需条目携带 target_contract 已核标志与依据（目标版本/读取器路径/实核摘要），且契约 id 在支持白名单内；缺证/未知/不支持只预览。
-- 未在任何真实目标站点上执行过端到端迁移；目标侧行为（seed 幂等、字段白名单、阈值校准）以目标仓库实际代码为准。
-
-## 数据流
-
-```
-信息源发现（Scout 或人工准备） → 同批核实证据 → 离线转换/审计 → 授权后导入目标站点 → 知识库构建
-```
-
-上游候选与入口（均为独立仓库，本仓库不绑定其板块/分支，兼容性未验证）：
-
-- 上游候选（信息源发现）：[JingLu7/domain-scout-skill](https://github.com/JingLu7/domain-scout-skill)
-- 抓取入口：[JingLu7/web2rss](https://github.com/JingLu7/web2rss)、[JingLu7/we-mp-rss](https://github.com/JingLu7/we-mp-rss)、原生 RSS / Google News
-- 下游目标（知识库构建）：[JingLu7/AIHOT](https://github.com/JingLu7/AIHOT)
+- 信息源发现：[JingLu7/domain-scout-skill](https://github.com/JingLu7/domain-scout-skill)
+- 抓取适配：[JingLu7/web2rss](https://github.com/JingLu7/web2rss)、[JingLu7/we-mp-rss](https://github.com/JingLu7/we-mp-rss)
+- 下游目标：[JingLu7/AIHOT](https://github.com/JingLu7/AIHOT)

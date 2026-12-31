@@ -1,0 +1,7 @@
+# deploy/sources 本地生成物:一律不入库
+# 固定版本归档缓存(prepare.sh 下载/解包)
+.cache/
+# 本地环境配置与随机 secret(prepare.sh secrets 生成)
+.env
+# we-mp-rss 授权标记(人工授权凭据,不入库)
+we-mp-rss/.authorized

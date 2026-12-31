@@ -22,3 +22,10 @@ dist/
 
 # 演示产物（可重跑再生）
 skills/aihot-migrate/examples/.demo-out*/
+
+# hub/mvp 实例目录：env 含随机 secret，instances/ 整体不入库（compose/脚本可重跑再生）
+instances/
+
+# deploy/sources 运行产物（prepare.sh 下载的固定版本归档缓存等，见 deploy/sources/.gitignore）
+deploy/sources/.cache/
+

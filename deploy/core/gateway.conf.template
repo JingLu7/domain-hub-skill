@@ -1,0 +1,61 @@
+# deploy/core LAN 只读网关 —— nginx 配置模板（由 new-instance.sh 渲染进实例目录，只读挂载进网关容器）。
+#
+# 目的：把实例 web 前台以「仅局域网、仅 GET/HEAD、无管理、无写 API」的方式暴露到 LAN 地址。
+# 管理后台 / 一切非 GET/HEAD / /api/admin/*、/api/auth/*、/api/ingest/* 一律 403/405，
+# 不转发给上游；api(3001)/db(5432) 本就不发布宿主端口，网关也不代理它们。
+# 上游 = 同 compose 网络里的 web 服务（web:3000）。
+#
+# 占位符（渲染时替换）：__SITE_TITLE__ 站点标题（品牌+领域可识别）、__LAN_ADDR__ LAN 绑定地址。
+
+server {
+    listen 8080;
+    server_name _;
+
+    # 只允许局域网段（192.168/16、10/8、172.16-31/12）与回环访问；其余 403。
+    allow 127.0.0.1;
+    allow 192.168.0.0/16;
+    allow 10.0.0.0/8;
+    allow 172.16.0.0/12;
+    deny all;
+
+    # 只读：除 GET/HEAD 外一律拒绝（POST/PUT/PATCH/DELETE/OPTIONS…）。
+    # 管理登录表单是 POST /api/auth/password，这里直接 405，LAN 上无法登录后台。
+    # 用 map+deny 而非 limit_except（后者在 http 级 conf.d 文件中不被允许）。
+    if ($request_method !~ ^(GET|HEAD)$) {
+        return 405;
+    }
+
+    # 管理面与写接口绝不透传（即便方法是 GET 也拒绝，双保险）。
+    location ~ ^/admin(/|$)          { deny all; }
+    location ~ ^/api/admin(/|$)      { deny all; }
+    location ~ ^/api/auth(/|$)       { deny all; }
+    location ~ ^/api/ingest(/|$)     { deny all; }
+    location ~ ^/api/mcp(/|$)        { deny all; }
+    location ~ ^/api/feedback(/|$)   { deny all; }
+    location ~ ^/api/media(/|$)      { deny all; }
+    location ~ ^/api/agent(/|$)      { deny all; }
+
+    # 上游隐藏信息，避免泄露部署细节。
+    server_tokens off;
+    proxy_hide_header X-Powered-By;
+
+    location / {
+        proxy_pass http://web:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto http;
+        # 只读缓存：公共 GET 可被中间缓存；带 Set-Cookie 的响应不缓存。
+        proxy_cache_bypass 0;
+        proxy_read_timeout 30s;
+        proxy_connect_timeout 5s;
+    }
+
+    # 健康检查（网关自身）。
+    location = /gateway-healthz {
+        access_log off;
+        default_type text/plain;
+        return 200 "ok __SITE_TITLE__\n";
+    }
+}
